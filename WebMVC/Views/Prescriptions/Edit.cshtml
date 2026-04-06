@@ -1,0 +1,26 @@
+﻿@model WebMVC.Infrastructure.models.Prescription
+
+<h2>Edit Prescription</h2>
+<div class="row">
+    <div class="col-md-4">
+        <form asp-action="Edit" method="post">
+            <input type="hidden" asp-for="Id" />
+            <div class="form-group mb-3">
+                <label class="control-label">Appointment</label>
+                <select asp-for="Appointmentid" class="form-control" asp-items="ViewBag.Appointmentid" required></select>
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Medication</label>
+                <select asp-for="Medicationid" class="form-control" asp-items="ViewBag.Medicationid" required></select>
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Dosage Instructions</label>
+                <input asp-for="Dosage" class="form-control" required />
+            </div>
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Save Changes</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>

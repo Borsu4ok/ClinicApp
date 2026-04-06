@@ -1,0 +1,36 @@
+﻿@model IEnumerable<WebMVC.Infrastructure.models.Appointment>
+
+<h2>Appointments List</h2>
+
+<p>
+    <a asp-action="Create" class="btn btn-primary">Create New Appointment</a>
+</p>
+
+<table class="table">
+    <thead>
+        <tr>
+            <th>Date & Time</th>
+            <th>Duration (min)</th>
+            <th>Status</th>
+            <th>Doctor</th>
+            <th>Patient</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var item in Model)
+        {
+            <tr>
+                <td>@item.Datetime.ToString("g")</td>
+                <td>@item.Durationminutes</td>
+                <td>@item.Status</td>
+                <td>@item.Doctor.IdNavigation.Name</td>
+                <td>@item.Patient.IdNavigation.Name</td>
+                <td>
+                    <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
+                    <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>

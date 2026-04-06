@@ -1,0 +1,33 @@
+﻿@model IEnumerable<WebMVC.Infrastructure.models.Doctor>
+
+<h2>Doctors Directory</h2>
+
+<p>
+    <a asp-action="Create" class="btn btn-success">Add New Doctor</a>
+</p>
+
+<table class="table">
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Email</th>
+            <th>Specializations</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var item in Model)
+        {
+            <tr>
+                <td>@item.IdNavigation.Name</td>
+                <td>@item.IdNavigation.Email</td>
+                <td>@string.Join(", ", item.Specializations.Select(s => s.Name))</td>
+                <td>
+                    <a asp-controller="Appointments" asp-action="Create" asp-route-doctorId="@item.Id" class="btn btn-sm btn-success">Book Appointment</a>
+                    <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
+                    <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>

@@ -1,0 +1,12 @@
+﻿@model WebMVC.Infrastructure.models.Doctor
+
+<h2>Delete Doctor</h2>
+
+<h3>Are you sure you want to delete @Model.IdNavigation.Name?</h3>
+<div>
+    <form asp-action="Delete" method="post">
+        <input type="hidden" asp-for="Id" />
+        <button type="submit" class="btn btn-danger">Yes, Delete</button>
+        <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+    </form>
+</div>
