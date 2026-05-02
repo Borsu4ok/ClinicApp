@@ -21,8 +21,6 @@ public partial class Appointment
 
     public virtual Invoice? Invoice { get; set; }
 
-    public virtual Medicalrecord? Medicalrecord { get; set; }
-
     public virtual Patient Patient { get; set; } = null!;
 
     public virtual ICollection<Prescription> Prescriptions { get; set; } = new List<Prescription>();

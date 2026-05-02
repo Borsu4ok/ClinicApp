@@ -1,0 +1,3455 @@
+﻿--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\AccountController.cs ---
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using System.Threading.Tasks;
+using WebMVC.Infrastructure.models;
+using WebMVC.ViewModels;
+
+namespace WebMVC.Controllers;
+
+public class AccountController : Controller
+{
+    private readonly UserManager<User> _userManager;
+    private readonly SignInManager<User> _signInManager;
+    private readonly applicationdbcontext _context;
+
+    public AccountController(UserManager<User> userManager, SignInManager<User> signInManager, applicationdbcontext context)
+    {
+        _userManager = userManager;
+        _signInManager = signInManager;
+        _context = context;
+    }
+
+    [HttpGet]
+    public IActionResult Register()
+    {
+        return View();
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Register(RegisterViewModel model)
+    {
+        if (ModelState.IsValid)
+        {
+            User user = new User { Email = model.Email, UserName = model.Email, Name = model.Name, Usertype = "Patient" };
+            var result = await _userManager.CreateAsync(user, model.Password);
+
+            if (result.Succeeded)
+            {
+                await _userManager.AddToRoleAsync(user, "patient");
+
+                var patient = new Patient
+                {
+                    Id = user.Id,
+                    Balance = 0,
+                    MedicalHistory = "",
+                    Phone = model.Phone,
+                    Address = model.Address,
+                    Gender = model.Gender,
+                    Dateofbirth = model.Dateofbirth
+                };
+
+                _context.Patients.Add(patient);
+                await _context.SaveChangesAsync();
+
+                await _signInManager.SignInAsync(user, false);
+                return RedirectToAction("Index", "Home");
+            }
+
+            foreach (var error in result.Errors)
+            {
+                ModelState.AddModelError(string.Empty, error.Description);
+            }
+        }
+        return View(model);
+    }
+
+    [HttpGet]
+    public IActionResult Login(string? returnUrl = null)
+    {
+        return View(new LoginViewModel { ReturnUrl = returnUrl });
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Login(LoginViewModel model)
+    {
+        if (ModelState.IsValid)
+        {
+            var result = await _signInManager.PasswordSignInAsync(model.Email, model.Password, model.RememberMe, false);
+
+            if (result.Succeeded)
+            {
+                if (!string.IsNullOrEmpty(model.ReturnUrl) && Url.IsLocalUrl(model.ReturnUrl))
+                {
+                    return Redirect(model.ReturnUrl);
+                }
+                return RedirectToAction("Index", "Home");
+            }
+
+            ModelState.AddModelError("", "Invalid login attempt");
+        }
+        return View(model);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Logout()
+    {
+        await _signInManager.SignOutAsync();
+        return RedirectToAction("Index", "Home");
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\AppointmentsController.cs ---
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Rendering;
+using Microsoft.EntityFrameworkCore;
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using WebMVC.Infrastructure.models;
+using WebMVC.Infrastructure.Services;
+
+namespace WebMVC.Controllers;
+
+[Authorize]
+public class AppointmentsController : Controller
+{
+    private readonly applicationdbcontext _context;
+    private readonly IDataPortServiceFactory<Appointment> _dataPortServiceFactory;
+    private readonly UserManager<User> _userManager;
+
+    public AppointmentsController(applicationdbcontext context, IDataPortServiceFactory<Appointment> dataPortServiceFactory, UserManager<User> userManager)
+    {
+        _context = context;
+        _dataPortServiceFactory = dataPortServiceFactory;
+        _userManager = userManager;
+    }
+
+    public async Task<IActionResult> Index()
+    {
+        var user = await _userManager.GetUserAsync(User);
+
+        IQueryable<Appointment> query = _context.Appointments
+            .Include(a => a.Doctor).ThenInclude(d => d.IdNavigation)
+            .Include(a => a.Patient).ThenInclude(p => p.IdNavigation);
+
+        if (User.IsInRole("patient"))
+        {
+            query = query.Where(a => a.Patientid == user.Id);
+        }
+        else if (User.IsInRole("doctor"))
+        {
+            query = query.Where(a => a.Doctorid == user.Id);
+        }
+
+        return View(await query.ToListAsync());
+    }
+
+    public IActionResult Create(int? doctorId)
+    {
+        ViewData["Doctorid"] = new SelectList(_context.Doctors.Include(d => d.IdNavigation), "Id", "IdNavigation.Name", doctorId);
+        ViewData["Patientid"] = new SelectList(_context.Patients.Include(p => p.IdNavigation), "Id", "IdNavigation.Name");
+        return View();
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Create([Bind("Id,Datetime,Durationminutes,Status,Patientid,Doctorid")] Appointment appointment)
+    {
+        var minDate = DateTime.Now.Date;
+        var maxDate = DateTime.Now.AddYears(1);
+
+        if (appointment.Datetime < minDate || appointment.Datetime > maxDate)
+        {
+            ModelState.AddModelError("Datetime", "The appointment date must be between today and one year from now.");
+        }
+
+        var isBusy = await _context.Appointments.AnyAsync(a => a.Doctorid == appointment.Doctorid && a.Datetime == appointment.Datetime);
+        if (isBusy)
+        {
+            ModelState.AddModelError("Datetime", "The doctor already has an appointment scheduled for this exact time.");
+        }
+
+        if (ModelState.IsValid)
+        {
+            _context.Add(appointment);
+            await _context.SaveChangesAsync();
+            return RedirectToAction(nameof(Index));
+        }
+
+        ViewData["Doctorid"] = new SelectList(_context.Doctors.Include(d => d.IdNavigation), "Id", "IdNavigation.Name", appointment.Doctorid);
+        ViewData["Patientid"] = new SelectList(_context.Patients.Include(p => p.IdNavigation), "Id", "IdNavigation.Name", appointment.Patientid);
+        return View(appointment);
+    }
+
+    public async Task<IActionResult> Edit(int? id)
+    {
+        if (id == null) return NotFound();
+
+        var appointment = await _context.Appointments.FindAsync(id);
+        if (appointment == null) return NotFound();
+
+        ViewData["Doctorid"] = new SelectList(_context.Doctors.Include(d => d.IdNavigation), "Id", "IdNavigation.Name", appointment.Doctorid);
+        ViewData["Patientid"] = new SelectList(_context.Patients.Include(p => p.IdNavigation), "Id", "IdNavigation.Name", appointment.Patientid);
+        return View(appointment);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Edit(int id, [Bind("Id,Datetime,Durationminutes,Status,Patientid,Doctorid")] Appointment appointment)
+    {
+        if (id != appointment.Id) return NotFound();
+
+        var minDate = DateTime.Now.Date;
+        var maxDate = DateTime.Now.AddYears(1);
+
+        if (appointment.Datetime < minDate || appointment.Datetime > maxDate)
+        {
+            ModelState.AddModelError("Datetime", "The appointment date must be between today and one year from now.");
+        }
+
+        var isBusy = await _context.Appointments.AnyAsync(a => a.Id != id && a.Doctorid == appointment.Doctorid && a.Datetime == appointment.Datetime);
+        if (isBusy)
+        {
+            ModelState.AddModelError("Datetime", "The doctor already has another appointment scheduled for this exact time.");
+        }
+
+        if (ModelState.IsValid)
+        {
+            try
+            {
+                _context.Update(appointment);
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                if (!AppointmentExists(appointment.Id)) return NotFound();
+                else throw;
+            }
+            return RedirectToAction(nameof(Index));
+        }
+
+        ViewData["Doctorid"] = new SelectList(_context.Doctors.Include(d => d.IdNavigation), "Id", "IdNavigation.Name", appointment.Doctorid);
+        ViewData["Patientid"] = new SelectList(_context.Patients.Include(p => p.IdNavigation), "Id", "IdNavigation.Name", appointment.Patientid);
+        return View(appointment);
+    }
+
+    public async Task<IActionResult> Delete(int? id)
+    {
+        if (id == null) return NotFound();
+
+        var appointment = await _context.Appointments
+            .Include(a => a.Doctor).ThenInclude(d => d.IdNavigation)
+            .Include(a => a.Patient).ThenInclude(p => p.IdNavigation)
+            .FirstOrDefaultAsync(m => m.Id == id);
+
+        if (appointment == null) return NotFound();
+
+        return View(appointment);
+    }
+
+    [HttpPost, ActionName("Delete")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteConfirmed(int id)
+    {
+        var appointment = await _context.Appointments.FindAsync(id);
+        if (appointment != null) _context.Appointments.Remove(appointment);
+        await _context.SaveChangesAsync();
+        return RedirectToAction(nameof(Index));
+    }
+
+    private bool AppointmentExists(int id)
+    {
+        return _context.Appointments.Any(e => e.Id == id);
+    }
+
+    [HttpGet]
+    [Authorize(Roles = "admin")]
+    public IActionResult Import()
+    {
+        return View();
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> Import(IFormFile fileExcel, CancellationToken cancellationToken)
+    {
+        if (fileExcel == null || fileExcel.Length == 0)
+        {
+            TempData["ErrorMessage"] = "Please select a valid Excel file.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        try
+        {
+            var importService = _dataPortServiceFactory.GetImportService(fileExcel.ContentType);
+            using var stream = fileExcel.OpenReadStream();
+            await importService.ImportFromStreamAsync(stream, cancellationToken);
+            TempData["SuccessMessage"] = "Data imported successfully.";
+        }
+        catch (Exception ex)
+        {
+            TempData["ErrorMessage"] = $"Import failed: {ex.Message}";
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> Export(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var exportService = _dataPortServiceFactory.GetExportService("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            var memoryStream = new MemoryStream();
+            await exportService.WriteToAsync(memoryStream, cancellationToken);
+            memoryStream.Position = 0;
+            return File(memoryStream, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Appointments.xlsx");
+        }
+        catch (Exception ex)
+        {
+            TempData["ErrorMessage"] = $"Export failed: {ex.Message}";
+            return RedirectToAction(nameof(Index));
+        }
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\ChartController.cs ---
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using WebMVC.Models.DTOs;
+using WebMVC.Infrastructure.models;
+
+namespace WebMVC.Controllers
+{
+    [Route("api/[controller]")]
+    [ApiController]
+    public class ChartController : ControllerBase
+    {
+        private readonly applicationdbcontext _context;
+
+        public ChartController(applicationdbcontext context)
+        {
+            _context = context;
+        }
+
+        [HttpGet("doctor-workload")]
+        public async Task<IActionResult> GetDoctorWorkload([FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate)
+        {
+            var query = _context.Appointments.AsQueryable();
+
+            if (startDate.HasValue)
+            {
+                query = query.Where(a => a.Datetime >= startDate.Value.Date);
+            }
+            if (endDate.HasValue)
+            {
+                var nextDay = endDate.Value.Date.AddDays(1);
+                query = query.Where(a => a.Datetime < nextDay);
+            }
+
+            var data = await query
+                .GroupBy(a => a.Doctor.IdNavigation.Name)
+                .Select(g => new DoctorWorkloadDto(g.Key, g.Count()))
+                .ToListAsync();
+
+            return Ok(data);
+        }
+
+        [HttpGet("appointments-by-date")]
+        public async Task<IActionResult> GetAppointmentsByDate([FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate)
+        {
+            var query = _context.Appointments.AsQueryable();
+
+            if (startDate.HasValue)
+            {
+                query = query.Where(a => a.Datetime >= startDate.Value.Date);
+            }
+            if (endDate.HasValue)
+            {
+                var nextDay = endDate.Value.Date.AddDays(1);
+                query = query.Where(a => a.Datetime < nextDay);
+            }
+
+            var dbData = await query
+                .GroupBy(a => a.Datetime.Date)
+                .Select(g => new { Date = g.Key, AppointmentsCount = g.Count() })
+                .OrderBy(d => d.Date)
+                .ToListAsync();
+
+            var data = dbData
+                .Select(d => new AppointmentsByDateDto(d.Date.ToString("yyyy-MM-dd"), d.AppointmentsCount))
+                .ToList();
+
+            return Ok(data);
+        }
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\DoctorsController.cs ---
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using WebMVC.Infrastructure.models;
+using System.Linq;
+using System.Threading.Tasks;
+
+namespace WebMVC.Controllers;
+
+[Authorize]
+public class DoctorsController : Controller
+{
+    private readonly applicationdbcontext _context;
+    private readonly UserManager<User> _userManager;
+
+    public DoctorsController(applicationdbcontext context, UserManager<User> userManager)
+    {
+        _context = context;
+        _userManager = userManager;
+    }
+
+    [AllowAnonymous]
+    public async Task<IActionResult> Index()
+    {
+        var doctors = await _context.Doctors
+            .Include(d => d.IdNavigation)
+            .Include(d => d.Specializations)
+            .ToListAsync();
+        return View(doctors);
+    }
+
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> Create()
+    {
+        ViewBag.Specializations = await _context.Specializations.ToListAsync();
+        return View();
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> Create(string name, string email, string password, int[] selectedSpecializations)
+    {
+        var user = new User { Name = name, Email = email, UserName = email, Usertype = "Doctor" };
+        var result = await _userManager.CreateAsync(user, password);
+
+        if (result.Succeeded)
+        {
+            await _userManager.AddToRoleAsync(user, "doctor");
+
+            var doctor = new Doctor { Id = user.Id };
+            if (selectedSpecializations != null && selectedSpecializations.Length > 0)
+            {
+                foreach (var specId in selectedSpecializations)
+                {
+                    var spec = await _context.Specializations.FindAsync(specId);
+                    if (spec != null) doctor.Specializations.Add(spec);
+                }
+            }
+
+            _context.Doctors.Add(doctor);
+            await _context.SaveChangesAsync();
+            return RedirectToAction(nameof(Index));
+        }
+
+        foreach (var error in result.Errors)
+        {
+            ModelState.AddModelError(string.Empty, error.Description);
+        }
+
+        ViewBag.Specializations = await _context.Specializations.ToListAsync();
+        return View();
+    }
+
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> Edit(int? id)
+    {
+        if (id == null) return NotFound();
+        var doctor = await _context.Doctors
+            .Include(d => d.IdNavigation)
+            .Include(d => d.Specializations)
+            .FirstOrDefaultAsync(d => d.Id == id);
+        if (doctor == null) return NotFound();
+
+        ViewBag.AllSpecializations = await _context.Specializations.ToListAsync();
+        return View(doctor);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> Edit(int id, string name, string email, int[] selectedSpecializations)
+    {
+        var doctor = await _context.Doctors
+            .Include(d => d.IdNavigation)
+            .Include(d => d.Specializations)
+            .FirstOrDefaultAsync(d => d.Id == id);
+        if (doctor == null) return NotFound();
+
+        doctor.IdNavigation.Name = name;
+        doctor.IdNavigation.Email = email;
+        doctor.IdNavigation.UserName = email;
+
+        doctor.Specializations.Clear();
+        if (selectedSpecializations != null && selectedSpecializations.Length > 0)
+        {
+            foreach (var specId in selectedSpecializations)
+            {
+                var spec = await _context.Specializations.FindAsync(specId);
+                if (spec != null) doctor.Specializations.Add(spec);
+            }
+        }
+
+        _context.Update(doctor);
+        await _context.SaveChangesAsync();
+        return RedirectToAction(nameof(Index));
+    }
+
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> Delete(int? id)
+    {
+        if (id == null) return NotFound();
+        var doctor = await _context.Doctors.Include(d => d.IdNavigation).FirstOrDefaultAsync(d => d.Id == id);
+        if (doctor == null) return NotFound();
+        return View(doctor);
+    }
+
+    [HttpPost, ActionName("Delete")]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> DeleteConfirmed(int id)
+    {
+        var hasAppointments = await _context.Appointments.AnyAsync(a => a.Doctorid == id);
+        if (hasAppointments)
+        {
+            TempData["ErrorMessage"] = "Cannot delete Doctor: they have existing appointments.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        var doctor = await _context.Doctors.Include(d => d.Specializations).FirstOrDefaultAsync(d => d.Id == id);
+        var user = await _userManager.FindByIdAsync(id.ToString());
+
+        if (doctor != null)
+        {
+            doctor.Specializations.Clear();
+            _context.Doctors.Remove(doctor);
+        }
+
+        await _context.SaveChangesAsync();
+
+        if (user != null)
+        {
+            await _userManager.DeleteAsync(user);
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\HomeController.cs ---
+using System.Diagnostics;
+using Microsoft.AspNetCore.Mvc;
+using WebMVC.Models;
+
+namespace WebMVC.Controllers
+{
+    public class HomeController : Controller
+    {
+        private readonly ILogger<HomeController> _logger;
+
+        public HomeController(ILogger<HomeController> logger)
+        {
+            _logger = logger;
+        }
+
+        public IActionResult Index()
+        {
+            return View();
+        }
+
+        public IActionResult Privacy()
+        {
+            return View();
+        }
+
+        [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
+        public IActionResult Error()
+        {
+            return View(new ErrorViewModel { RequestId = Activity.Current?.Id ?? HttpContext.TraceIdentifier });
+        }
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\InvoicesController.cs ---
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Rendering;
+using Microsoft.EntityFrameworkCore;
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using WebMVC.Infrastructure.models;
+
+namespace WebMVC.Controllers;
+
+public class InvoicesController : Controller
+{
+    private readonly applicationdbcontext _context;
+
+    public InvoicesController(applicationdbcontext context)
+    {
+        _context = context;
+    }
+
+    public async Task<IActionResult> Index()
+    {
+        var invoices = await _context.Invoices
+            .Include(i => i.Appointment)
+                .ThenInclude(a => a.Patient)
+                    .ThenInclude(p => p.IdNavigation)
+            .ToListAsync();
+
+        return View(invoices);
+    }
+
+    public IActionResult Create()
+    {
+        var appointments = _context.Appointments
+            .Include(a => a.Patient)
+                .ThenInclude(p => p.IdNavigation)
+            .Where(a => a.Invoice == null)
+            .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name })
+            .ToList();
+
+        ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description");
+        return View();
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Create([Bind("Amount,Paymentstatus,Appointmentid")] Invoice invoice)
+    {
+        ModelState.Remove("Appointment");
+        if (ModelState.IsValid)
+        {
+            _context.Add(invoice);
+            await _context.SaveChangesAsync();
+            return RedirectToAction(nameof(Index));
+        }
+        return View(invoice);
+    }
+
+    public async Task<IActionResult> Edit(int? id)
+    {
+        if (id == null) return NotFound();
+        var invoice = await _context.Invoices.FindAsync(id);
+        if (invoice == null) return NotFound();
+
+        var appointments = _context.Appointments
+            .Include(a => a.Patient)
+                .ThenInclude(p => p.IdNavigation)
+            .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name })
+            .ToList();
+
+        ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description", invoice.Appointmentid);
+        return View(invoice);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Edit(int id, [Bind("Id,Amount,Paymentstatus,Appointmentid")] Invoice invoice)
+    {
+        if (id != invoice.Id) return NotFound();
+        ModelState.Remove("Appointment");
+        if (ModelState.IsValid)
+        {
+            _context.Update(invoice);
+            await _context.SaveChangesAsync();
+            return RedirectToAction(nameof(Index));
+        }
+        return View(invoice);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Pay(int id)
+    {
+        var invoice = await _context.Invoices
+            .Include(i => i.Appointment)
+                .ThenInclude(a => a.Patient)
+            .FirstOrDefaultAsync(i => i.Id == id);
+
+        if (invoice == null || invoice.Paymentstatus == "Paid") return NotFound();
+
+        if (invoice.Appointment.Patient.Balance < invoice.Amount)
+        {
+            TempData["Error"] = "Insufficient funds on patient balance.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        invoice.Appointment.Patient.Balance -= invoice.Amount;
+        invoice.Paymentstatus = "Paid";
+
+        var payment = new Payment
+        {
+            Paymentdate = DateTime.Now,
+            Amount = invoice.Amount,
+            Status = "Completed",
+            Invoiceid = invoice.Id
+        };
+
+        _context.Payments.Add(payment);
+        _context.Update(invoice);
+        _context.Update(invoice.Appointment.Patient);
+        await _context.SaveChangesAsync();
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    public async Task<IActionResult> Delete(int? id)
+    {
+        if (id == null) return NotFound();
+        var invoice = await _context.Invoices
+            .Include(i => i.Appointment)
+                .ThenInclude(a => a.Patient)
+                    .ThenInclude(p => p.IdNavigation)
+            .FirstOrDefaultAsync(m => m.Id == id);
+        if (invoice == null) return NotFound();
+        return View(invoice);
+    }
+
+    [HttpPost, ActionName("Delete")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteConfirmed(int id)
+    {
+        var invoice = await _context.Invoices.FindAsync(id);
+        if (invoice != null)
+        {
+            var relatedPayments = _context.Payments.Where(p => p.Invoiceid == id).ToList();
+            if (relatedPayments.Any()) _context.Payments.RemoveRange(relatedPayments);
+            _context.Invoices.Remove(invoice);
+            await _context.SaveChangesAsync();
+        }
+        return RedirectToAction(nameof(Index));
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\ManageController.cs ---
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using System.Threading.Tasks;
+using WebMVC.Infrastructure.models;
+
+namespace WebMVC.Controllers;
+
+[Authorize]
+public class ManageController : Controller
+{
+    private readonly UserManager<User> _userManager;
+    private readonly SignInManager<User> _signInManager;
+    private readonly applicationdbcontext _context;
+
+    public ManageController(UserManager<User> userManager, SignInManager<User> signInManager, applicationdbcontext context)
+    {
+        _userManager = userManager;
+        _signInManager = signInManager;
+        _context = context;
+    }
+
+    public async Task<IActionResult> Index()
+    {
+        var user = await _context.Users
+            .Include(u => u.Patient)
+            .FirstOrDefaultAsync(u => u.UserName == User.Identity.Name);
+
+        if (user == null) return NotFound();
+
+        return View(user);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> UpdateProfile(string name, string phoneNumber)
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user == null) return NotFound();
+
+        user.Name = name;
+        user.PhoneNumber = phoneNumber;
+
+        var result = await _userManager.UpdateAsync(user);
+
+        if (result.Succeeded)
+        {
+            TempData["SuccessMessage"] = "Profile updated successfully.";
+        }
+        else
+        {
+            TempData["ErrorMessage"] = "Failed to update profile.";
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> TopUpBalance(decimal amount)
+    {
+        if (amount <= 0)
+        {
+            TempData["ErrorMessage"] = "Amount must be greater than zero.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        var user = await _userManager.GetUserAsync(User);
+        if (user == null) return NotFound();
+
+        var patient = await _context.Patients.FindAsync(user.Id);
+        if (patient != null)
+        {
+            patient.Balance += amount;
+            _context.Update(patient);
+            await _context.SaveChangesAsync();
+            TempData["SuccessMessage"] = $"Successfully added ${amount} to your balance.";
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteAccount()
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user == null) return NotFound();
+
+        if (User.IsInRole("admin"))
+        {
+            TempData["ErrorMessage"] = "Administrator accounts cannot be self-deleted for safety reasons.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        var patient = await _context.Patients.FindAsync(user.Id);
+        if (patient != null)
+        {
+            var hasAppointments = await _context.Appointments.AnyAsync(a => a.Patientid == user.Id);
+            if (hasAppointments)
+            {
+                TempData["ErrorMessage"] = "Cannot delete account: you have active or past appointments. Please contact support.";
+                return RedirectToAction(nameof(Index));
+            }
+            _context.Patients.Remove(patient);
+        }
+
+        await _context.SaveChangesAsync();
+
+        await _signInManager.SignOutAsync();
+        var result = await _userManager.DeleteAsync(user);
+
+        if (result.Succeeded)
+        {
+            return RedirectToAction("Index", "Home");
+        }
+
+        TempData["ErrorMessage"] = "An error occurred while deleting your account.";
+        return RedirectToAction(nameof(Index));
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\PatientsController.cs ---
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using WebMVC.Infrastructure.models;
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+
+namespace WebMVC.Controllers;
+
+[Authorize(Roles = "admin,doctor")]
+public class PatientsController : Controller
+{
+    private readonly applicationdbcontext _context;
+    private readonly UserManager<User> _userManager;
+
+    public PatientsController(applicationdbcontext context, UserManager<User> userManager)
+    {
+        _context = context;
+        _userManager = userManager;
+    }
+
+    public async Task<IActionResult> Index()
+    {
+        var patients = await _context.Patients.Include(p => p.IdNavigation).ToListAsync();
+        return View(patients);
+    }
+
+    [Authorize(Roles = "admin")]
+    public IActionResult Create() => View();
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> Create(string name, string email, string password, string phone, string address, string gender, DateOnly dateofbirth)
+    {
+        var minDate = DateOnly.FromDateTime(DateTime.Now.AddYears(-120));
+        var maxDate = DateOnly.FromDateTime(DateTime.Now);
+
+        if (dateofbirth < minDate || dateofbirth > maxDate)
+        {
+            ViewBag.ErrorMessage = "Invalid Date of Birth.";
+            return View();
+        }
+
+        var user = new User { Name = name, Email = email, UserName = email, Usertype = "Patient" };
+        var result = await _userManager.CreateAsync(user, password);
+
+        if (result.Succeeded)
+        {
+            await _userManager.AddToRoleAsync(user, "patient");
+
+            var patient = new Patient
+            {
+                Id = user.Id,
+                Phone = phone,
+                Address = address,
+                Gender = gender,
+                Dateofbirth = dateofbirth,
+                Balance = 0,
+                MedicalHistory = ""
+            };
+
+            _context.Patients.Add(patient);
+            await _context.SaveChangesAsync();
+            return RedirectToAction(nameof(Index));
+        }
+
+        foreach (var error in result.Errors)
+        {
+            ModelState.AddModelError(string.Empty, error.Description);
+        }
+
+        return View();
+    }
+
+    public async Task<IActionResult> Edit(int? id)
+    {
+        if (id == null) return NotFound();
+        var patient = await _context.Patients.Include(p => p.IdNavigation).FirstOrDefaultAsync(p => p.Id == id);
+        if (patient == null) return NotFound();
+        return View(patient);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Edit(int id, string name, string email, string phone, string address, string gender, DateOnly dateofbirth, decimal balance, string medicalHistory)
+    {
+        var minDate = DateOnly.FromDateTime(DateTime.Now.AddYears(-120));
+        var maxDate = DateOnly.FromDateTime(DateTime.Now);
+
+        if (dateofbirth < minDate || dateofbirth > maxDate)
+        {
+            TempData["ErrorMessage"] = "Invalid Date of Birth.";
+            return RedirectToAction(nameof(Edit), new { id = id });
+        }
+
+        var patient = await _context.Patients.Include(p => p.IdNavigation).FirstOrDefaultAsync(p => p.Id == id);
+        if (patient == null) return NotFound();
+
+        patient.IdNavigation.Name = name;
+        patient.IdNavigation.Email = email;
+        patient.IdNavigation.UserName = email;
+        patient.Phone = phone;
+        patient.Address = address;
+        patient.Gender = gender;
+        patient.Dateofbirth = dateofbirth;
+        patient.Balance = balance;
+        patient.MedicalHistory = medicalHistory;
+
+        _context.Update(patient);
+        await _context.SaveChangesAsync();
+        return RedirectToAction(nameof(Index));
+    }
+
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> Delete(int? id)
+    {
+        if (id == null) return NotFound();
+        var patient = await _context.Patients.Include(p => p.IdNavigation).FirstOrDefaultAsync(p => p.Id == id);
+        if (patient == null) return NotFound();
+        return View(patient);
+    }
+
+    [HttpPost, ActionName("Delete")]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> DeleteConfirmed(int id)
+    {
+        var hasAppointments = await _context.Appointments.AnyAsync(a => a.Patientid == id);
+        if (hasAppointments)
+        {
+            TempData["ErrorMessage"] = "Cannot delete Patient: they have existing appointments.";
+            return RedirectToAction(nameof(Index));
+        }
+
+        var patient = await _context.Patients.FindAsync(id);
+        var user = await _userManager.FindByIdAsync(id.ToString());
+
+        if (patient != null) _context.Patients.Remove(patient);
+        await _context.SaveChangesAsync();
+
+        if (user != null) await _userManager.DeleteAsync(user);
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> TopUp(int id, decimal amount)
+    {
+        var patient = await _context.Patients.FindAsync(id);
+        if (patient != null)
+        {
+            patient.Balance += amount;
+            _context.Update(patient);
+            await _context.SaveChangesAsync();
+        }
+        return RedirectToAction(nameof(Index));
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Controllers\PrescriptionsController.cs ---
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Rendering;
+using Microsoft.EntityFrameworkCore;
+using System.Linq;
+using System.Threading.Tasks;
+using WebMVC.Infrastructure.models;
+
+namespace WebMVC.Controllers;
+
+public class PrescriptionsController : Controller
+{
+    private readonly applicationdbcontext _context;
+
+    public PrescriptionsController(applicationdbcontext context)
+    {
+        _context = context;
+    }
+
+    public async Task<IActionResult> Index()
+    {
+        var prescriptions = await _context.Prescriptions
+            .Include(p => p.Appointment)
+                .ThenInclude(a => a.Patient)
+                    .ThenInclude(p => p.IdNavigation)
+            .Include(p => p.Medication)
+            .ToListAsync();
+
+        return View(prescriptions);
+    }
+
+    public IActionResult Create()
+    {
+        var appointments = _context.Appointments
+            .Include(a => a.Patient)
+                .ThenInclude(p => p.IdNavigation)
+            .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name })
+            .ToList();
+
+        ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description");
+        return View();
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Create(int Appointmentid, string MedicationName, string Dosage)
+    {
+        if (string.IsNullOrWhiteSpace(MedicationName) || string.IsNullOrWhiteSpace(Dosage))
+        {
+            ModelState.AddModelError(string.Empty, "All fields are required.");
+            var appointments = _context.Appointments.Include(a => a.Patient).ThenInclude(p => p.IdNavigation)
+                .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name }).ToList();
+            ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description", Appointmentid);
+            return View();
+        }
+
+        var medication = await _context.Medications
+            .FirstOrDefaultAsync(m => m.Name.ToLower() == MedicationName.ToLower());
+
+        if (medication == null)
+        {
+            medication = new Medication { Name = MedicationName };
+            _context.Medications.Add(medication);
+            await _context.SaveChangesAsync();
+        }
+
+        var prescription = new Prescription
+        {
+            Appointmentid = Appointmentid,
+            Medicationid = medication.Id,
+            Dosage = Dosage
+        };
+
+        _context.Prescriptions.Add(prescription);
+        await _context.SaveChangesAsync();
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    public async Task<IActionResult> Edit(int? id)
+    {
+        if (id == null) return NotFound();
+
+        var prescription = await _context.Prescriptions
+            .Include(p => p.Medication)
+            .FirstOrDefaultAsync(p => p.Id == id);
+
+        if (prescription == null) return NotFound();
+
+        var appointments = _context.Appointments
+            .Include(a => a.Patient)
+                .ThenInclude(p => p.IdNavigation)
+            .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name })
+            .ToList();
+
+        ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description", prescription.Appointmentid);
+        ViewData["MedicationName"] = prescription.Medication.Name;
+
+        return View(prescription);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Edit(int id, int Appointmentid, string MedicationName, string Dosage)
+    {
+        var prescription = await _context.Prescriptions.FindAsync(id);
+        if (prescription == null) return NotFound();
+
+        if (string.IsNullOrWhiteSpace(MedicationName) || string.IsNullOrWhiteSpace(Dosage))
+        {
+            ModelState.AddModelError(string.Empty, "All fields are required.");
+            var appointments = _context.Appointments.Include(a => a.Patient).ThenInclude(p => p.IdNavigation)
+                .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name }).ToList();
+            ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description", Appointmentid);
+            ViewData["MedicationName"] = MedicationName;
+            return View(prescription);
+        }
+
+        var medication = await _context.Medications
+            .FirstOrDefaultAsync(m => m.Name.ToLower() == MedicationName.ToLower());
+
+        if (medication == null)
+        {
+            medication = new Medication { Name = MedicationName };
+            _context.Medications.Add(medication);
+            await _context.SaveChangesAsync();
+        }
+
+        prescription.Appointmentid = Appointmentid;
+        prescription.Medicationid = medication.Id;
+        prescription.Dosage = Dosage;
+
+        _context.Update(prescription);
+        await _context.SaveChangesAsync();
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    public async Task<IActionResult> Delete(int? id)
+    {
+        if (id == null) return NotFound();
+
+        var prescription = await _context.Prescriptions
+            .Include(p => p.Appointment)
+                .ThenInclude(a => a.Patient)
+                    .ThenInclude(p => p.IdNavigation)
+            .Include(p => p.Medication)
+            .FirstOrDefaultAsync(m => m.Id == id);
+
+        if (prescription == null) return NotFound();
+
+        return View(prescription);
+    }
+
+    [HttpPost, ActionName("Delete")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteConfirmed(int id)
+    {
+        var prescription = await _context.Prescriptions.FindAsync(id);
+        if (prescription != null)
+        {
+            _context.Prescriptions.Remove(prescription);
+            await _context.SaveChangesAsync();
+        }
+
+        return RedirectToAction(nameof(Index));
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Models\DTOs\ChartDto.cs ---
+namespace WebMVC.Models.DTOs;
+
+public record DoctorWorkloadDto(string DoctorName, int AppointmentsCount);
+public record AppointmentsByDateDto(string Date, int AppointmentsCount);
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Models\ErrorViewModel.cs ---
+namespace WebMVC.Models
+{
+    public class ErrorViewModel
+    {
+        public string? RequestId { get; set; }
+
+        public bool ShowRequestId => !string.IsNullOrEmpty(RequestId);
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\ViewModels\LoginViewModel.cs ---
+using System.ComponentModel.DataAnnotations;
+
+namespace WebMVC.ViewModels;
+
+public class LoginViewModel
+{
+    [Required]
+    [Display(Name = "Email")]
+    public string Email { get; set; } = null!;
+
+    [Required]
+    [DataType(DataType.Password)]
+    [Display(Name = "Password")]
+    public string Password { get; set; } = null!;
+
+    [Display(Name = "Remember Me?")]
+    public bool RememberMe { get; set; }
+
+    public string? ReturnUrl { get; set; }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\ViewModels\RegisterViewModel.cs ---
+using System;
+using System.ComponentModel.DataAnnotations;
+
+namespace WebMVC.ViewModels;
+
+public class RegisterViewModel
+{
+    [Required]
+    [Display(Name = "Email")]
+    [DataType(DataType.EmailAddress)]
+    public string Email { get; set; } = null!;
+
+    [Required]
+    [Display(Name = "Password")]
+    [DataType(DataType.Password)]
+    public string Password { get; set; } = null!;
+
+    [Required]
+    [Compare("Password", ErrorMessage = "Passwords do not match")]
+    [Display(Name = "Confirm Password")]
+    [DataType(DataType.Password)]
+    public string PasswordConfirm { get; set; } = null!;
+
+    [Required]
+    [Display(Name = "Full Name")]
+    public string Name { get; set; } = null!;
+
+    [Required]
+    [Display(Name = "Phone Number")]
+    public string Phone { get; set; } = null!;
+
+    [Required]
+    [Display(Name = "Address")]
+    public string Address { get; set; } = null!;
+
+    [Required]
+    [Display(Name = "Gender")]
+    public string Gender { get; set; } = null!;
+
+    [Required]
+    [Display(Name = "Date of Birth")]
+    [DataType(DataType.Date)]
+    public DateOnly Dateofbirth { get; set; }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Account\Login.cshtml ---
+@model WebMVC.ViewModels.LoginViewModel
+
+<h2>Login</h2>
+<form method="post" asp-controller="Account" asp-action="Login" asp-route-returnUrl="@Model.ReturnUrl">
+    <div asp-validation-summary="ModelOnly"></div>
+    <div>
+        <label asp-for="Email"></label><br />
+        <input asp-for="Email" />
+        <span asp-validation-for="Email"></span>
+    </div>
+    <div>
+        <label asp-for="Password"></label><br />
+        <input asp-for="Password" />
+        <span asp-validation-for="Password"></span>
+    </div>
+    <div>
+        <label asp-for="RememberMe"></label>
+        <input asp-for="RememberMe" />
+    </div>
+    <div>
+        <input type="submit" value="Log in" />
+    </div>
+</form>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Account\Register.cshtml ---
+@model WebMVC.ViewModels.RegisterViewModel
+
+@{
+    ViewData["Title"] = "Register";
+}
+
+<h1>Register as a Patient</h1>
+
+<div class="row">
+    <div class="col-md-6">
+        <form method="post" asp-controller="Account" asp-action="Register">
+            <div asp-validation-summary="All" class="text-danger"></div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Email" class="control-label"></label>
+                <input asp-for="Email" class="form-control" />
+                <span asp-validation-for="Email" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Password" class="control-label"></label>
+                <input asp-for="Password" class="form-control" />
+                <span asp-validation-for="Password" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="PasswordConfirm" class="control-label"></label>
+                <input asp-for="PasswordConfirm" class="form-control" />
+                <span asp-validation-for="PasswordConfirm" class="text-danger"></span>
+            </div>
+
+            <hr />
+            <h4>Personal Details</h4>
+
+            <div class="form-group mb-3">
+                <label asp-for="Name" class="control-label"></label>
+                <input asp-for="Name" class="form-control" />
+                <span asp-validation-for="Name" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Phone" class="control-label"></label>
+                <input asp-for="Phone" class="form-control" />
+                <span asp-validation-for="Phone" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Address" class="control-label"></label>
+                <input asp-for="Address" class="form-control" />
+                <span asp-validation-for="Address" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Gender" class="control-label"></label>
+                <select asp-for="Gender" class="form-control">
+                    <option value="">-- Select Gender --</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                    <option value="Other">Other</option>
+                </select>
+                <span asp-validation-for="Gender" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Dateofbirth" class="control-label"></label>
+                <input asp-for="Dateofbirth" type="date" class="form-control" />
+                <span asp-validation-for="Dateofbirth" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mt-4">
+                <input type="submit" value="Register" class="btn btn-primary w-100" />
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    @{
+        await Html.RenderPartialAsync("_ValidationScriptsPartial");
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Appointments\Create.cshtml ---
+@model WebMVC.Infrastructure.models.Appointment
+
+<h2>Schedule Appointment</h2>
+
+<div class="row">
+    <div class="col-md-6">
+        <form asp-action="Create" method="post">
+            <div asp-validation-summary="ModelOnly" class="text-danger mb-3 fw-bold"></div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Datetime" class="control-label">Date & Time</label>
+                <input asp-for="Datetime" class="form-control" type="datetime-local" required />
+                <span asp-validation-for="Datetime" class="text-danger fw-bold"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Durationminutes" class="control-label">Duration (Minutes)</label>
+                <input asp-for="Durationminutes" class="form-control" type="number" min="15" step="15" value="30" required />
+                <span asp-validation-for="Durationminutes" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Status" class="control-label">Status</label>
+                <select asp-for="Status" class="form-control">
+                    <option value="Scheduled">Scheduled</option>
+                    <option value="Completed">Completed</option>
+                    <option value="Cancelled">Cancelled</option>
+                </select>
+                <span asp-validation-for="Status" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Patientid" class="control-label">Patient</label>
+                <select asp-for="Patientid" class="form-control" asp-items="ViewBag.Patientid"></select>
+                <span asp-validation-for="Patientid" class="text-danger fw-bold"></span>
+            </div>
+
+            <div class="form-group mb-4">
+                <label asp-for="Doctorid" class="control-label">Doctor</label>
+                <select asp-for="Doctorid" class="form-control" asp-items="ViewBag.Doctorid"></select>
+                <span asp-validation-for="Doctorid" class="text-danger fw-bold"></span>
+            </div>
+
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Schedule</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    @{
+        await Html.RenderPartialAsync("_ValidationScriptsPartial");
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Appointments\Delete.cshtml ---
+@model WebMVC.Infrastructure.models.Appointment
+
+<h2>Delete Appointment</h2>
+
+<h3>Are you sure you want to cancel this appointment?</h3>
+<div>
+    <dl class="row mt-3">
+        <dt class="col-sm-3">Date & Time</dt>
+        <dd class="col-sm-9">@Model.Datetime.ToString("g")</dd>
+
+        <dt class="col-sm-3">Doctor</dt>
+        <dd class="col-sm-9">@Model.Doctor.IdNavigation.Name</dd>
+
+        <dt class="col-sm-3">Patient</dt>
+        <dd class="col-sm-9">@Model.Patient.IdNavigation.Name</dd>
+
+        <dt class="col-sm-3">Status</dt>
+        <dd class="col-sm-9">@Model.Status</dd>
+    </dl>
+
+    <form asp-action="Delete" method="post">
+        <input type="hidden" asp-for="Id" />
+        <button type="submit" class="btn btn-danger">Yes, Delete</button>
+        <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+    </form>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Appointments\Edit.cshtml ---
+@model WebMVC.Infrastructure.models.Appointment
+
+@{
+    ViewData["Title"] = "Edit Appointment";
+}
+
+<h1>Edit Appointment</h1>
+
+<hr />
+<div class="row">
+    <div class="col-md-6">
+        <form asp-action="Edit">
+            <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+            <input type="hidden" asp-for="Id" />
+
+            <div class="form-group mb-3">
+                <label asp-for="Datetime" class="control-label">Date and Time</label>
+                <input asp-for="Datetime" class="form-control" />
+                <span asp-validation-for="Datetime" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Durationminutes" class="control-label">Duration (minutes)</label>
+                <input asp-for="Durationminutes" class="form-control" />
+                <span asp-validation-for="Durationminutes" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Status" class="control-label">Status</label>
+                <select asp-for="Status" class="form-control">
+                    <option value="Scheduled">Scheduled</option>
+                    <option value="Completed">Completed</option>
+                    <option value="Cancelled">Cancelled</option>
+                </select>
+                <span asp-validation-for="Status" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Patientid" class="control-label">Patient</label>
+                <select asp-for="Patientid" class="form-control" asp-items="ViewBag.Patientid"></select>
+                <span asp-validation-for="Patientid" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mb-3">
+                <label asp-for="Doctorid" class="control-label">Doctor</label>
+                <select asp-for="Doctorid" class="form-control" asp-items="ViewBag.Doctorid"></select>
+                <span asp-validation-for="Doctorid" class="text-danger"></span>
+            </div>
+
+            <div class="form-group mt-4">
+                <input type="submit" value="Save Changes" class="btn btn-primary" />
+                <a asp-action="Index" class="btn btn-secondary">Back to List</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    @{
+        await Html.RenderPartialAsync("_ValidationScriptsPartial");
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Appointments\Import.cshtml ---
+@{
+    ViewData["Title"] = "Import Appointments";
+}
+
+<h2>Import Appointments</h2>
+
+<div class="row">
+    <div class="col-md-6">
+        <div class="card shadow-sm p-4">
+            <form asp-action="Import" method="post" enctype="multipart/form-data">
+                <div asp-validation-summary="All" class="text-danger fw-bold mb-3"></div>
+                <div class="form-group mb-4">
+                    <label for="fileExcel" class="form-label fw-bold">Select Excel File (.xlsx)</label>
+                    <input type="file" name="fileExcel" id="fileExcel" class="form-control" accept=".xlsx" required />
+                </div>
+                <div class="form-group">
+                    <button type="submit" class="btn btn-primary">Upload and Import</button>
+                    <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Appointments\Index.cshtml ---
+@model IEnumerable<WebMVC.Infrastructure.models.Appointment>
+
+<h2>Appointments List</h2>
+
+<div class="mb-4">
+    <a asp-action="Create" class="btn btn-primary">Create New Appointment</a>
+    <a asp-action="Import" class="btn btn-info text-white">Import from Excel</a>
+    <a asp-action="Export" class="btn btn-success">Export to Excel</a>
+</div>
+
+<table class="table">
+    <thead>
+        <tr>
+            <th>Date & Time</th>
+            <th>Duration (min)</th>
+            <th>Status</th>
+            <th>Doctor</th>
+            <th>Patient</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var item in Model)
+        {
+            <tr>
+                <td>@item.Datetime.ToString("g")</td>
+                <td>@item.Durationminutes</td>
+                <td>@item.Status</td>
+                <td>@item.Doctor.IdNavigation.Name</td>
+                <td>@item.Patient.IdNavigation.Name</td>
+                <td>
+                    <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
+                    <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Doctors\Create.cshtml ---
+@model WebMVC.Infrastructure.models.Doctor
+
+<link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+
+<h2>Register New Doctor</h2>
+
+<div class="row">
+    <div class="col-md-6">
+        <form asp-action="Create" method="post">
+
+            <div class="form-group mb-3">
+                <label class="control-label">Full Name</label>
+                <input type="text" name="name" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Email</label>
+                <input type="email" name="email" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Password</label>
+                <input type="password" name="password" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-4">
+                <label class="control-label fw-bold">Specializations</label>
+                <select class="form-control select2" name="selectedSpecializations" multiple="multiple" style="width: 100%;">
+                    @if (ViewBag.Specializations != null)
+                    {
+                        foreach (var spec in ViewBag.Specializations)
+                        {
+                            <option value="@spec.Id">@spec.Name</option>
+                        }
+                    }
+                </select>
+                <small class="text-muted">Type to search and select multiple specializations.</small>
+            </div>
+
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Register</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <script>
+        $(document).ready(function() {
+            $('.select2').select2({
+                placeholder: "Select specializations...",
+                allowClear: true
+            });
+        });
+    </script>
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Doctors\Delete.cshtml ---
+@model WebMVC.Infrastructure.models.Doctor
+
+<h2>Delete Doctor</h2>
+
+<h3>Are you sure you want to delete @Model.IdNavigation.Name?</h3>
+<div>
+    <form asp-action="Delete" method="post">
+        <input type="hidden" asp-for="Id" />
+        <button type="submit" class="btn btn-danger">Yes, Delete</button>
+        <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+    </form>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Doctors\Edit.cshtml ---
+@model WebMVC.Infrastructure.models.Doctor
+
+<link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+
+<h2>Edit Doctor Profile</h2>
+
+<div class="row">
+    <div class="col-md-6">
+        <form asp-action="Edit" method="post">
+            <input type="hidden" asp-for="Id" />
+
+            <div class="form-group mb-3">
+                <label class="control-label">Full Name</label>
+                <input type="text" name="name" value="@Model.IdNavigation.Name" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Email</label>
+                <input type="email" name="email" value="@Model.IdNavigation.Email" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-4">
+                <label class="control-label fw-bold">Specializations</label>
+                <select class="form-control select2" name="selectedSpecializations" multiple="multiple" style="width: 100%;">
+                    @if (ViewBag.AllSpecializations != null)
+                    {
+                        foreach (var spec in ViewBag.AllSpecializations)
+                        {
+                            bool isSelected = Model.Specializations.Any(s => s.Id == spec.Id);
+                            if (isSelected)
+                            {
+                                <option value="@spec.Id" selected="selected">@spec.Name</option>
+                            }
+                            else
+                            {
+                                <option value="@spec.Id">@spec.Name</option>
+                            }
+                        }
+                    }
+                </select>
+                <small class="text-muted">Type to search and add more specializations.</small>
+            </div>
+
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Save Changes</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <script>
+        $(document).ready(function() {
+            $('.select2').select2({
+                placeholder: "Select specializations...",
+                allowClear: true
+            });
+        });
+    </script>
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Doctors\Index.cshtml ---
+@model IEnumerable<WebMVC.Infrastructure.models.Doctor>
+
+@{
+    ViewData["Title"] = "Doctors";
+}
+
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h1>Our Medical Specialists</h1>
+    @if (User.IsInRole("admin"))
+    {
+        <a asp-action="Create" class="btn btn-success">Create New Doctor</a>
+    }
+</div>
+
+@if (TempData["ErrorMessage"] != null)
+{
+    <div class="alert alert-danger">@TempData["ErrorMessage"]</div>
+}
+
+<div class="row row-cols-1 row-cols-md-3 g-4">
+    @foreach (var item in Model)
+    {
+        <div class="col">
+            <div class="card h-100 shadow-sm border-0">
+                <div class="card-body text-center">
+                    <img src="https://cdn-icons-png.flaticon.com/512/3774/3774299.png" alt="Doctor Avatar" class="img-fluid rounded-circle mb-3" style="width: 120px; height: 120px; object-fit: cover; border: 3px solid #f8f9fa;">
+
+                    <h5 class="card-title text-primary fw-bold mb-1">@item.IdNavigation.Name</h5>
+                    <p class="card-text text-muted small mb-3">@item.IdNavigation.Email</p>
+
+                    <div class="mb-3">
+                        @foreach (var spec in item.Specializations)
+                        {
+                            <span class="badge bg-info text-dark me-1 mb-1">@spec.Name</span>
+                        }
+                    </div>
+                </div>
+
+                @if (User.IsInRole("admin"))
+                {
+                    <div class="card-footer bg-transparent border-top-0 text-center pb-3 pt-0">
+                        <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-outline-warning mx-1 px-3">Edit</a>
+                        <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-outline-danger mx-1 px-3">Delete</a>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Home\Index.cshtml ---
+@{
+    ViewData["Title"] = "Home Page";
+}
+
+<div class="text-center">
+    <h1 class="display-4">Welcome to Clinic Management System</h1>
+</div>
+
+<div class="row mt-4 mb-4 bg-light p-3 rounded shadow-sm">
+    <div class="col-md-12 d-flex justify-content-center align-items-end gap-3">
+        <div>
+            <label for="startDate" class="form-label fw-bold">Start Date</label>
+            <input type="date" id="startDate" class="form-control" />
+        </div>
+        <div>
+            <label for="endDate" class="form-label fw-bold">End Date</label>
+            <input type="date" id="endDate" class="form-control" />
+        </div>
+        <div>
+            <button id="applyFilterBtn" class="btn btn-primary px-4">Apply Filter</button>
+            <button id="clearFilterBtn" class="btn btn-secondary px-4">Clear</button>
+        </div>
+    </div>
+</div>
+
+<div class="row mt-4">
+    <div class="col-md-6">
+        <h4 class="text-center">Doctor Workload</h4>
+        <div id="doctorWorkloadChart" style="width: 100%; height: 400px;"></div>
+    </div>
+    <div class="col-md-6">
+        <h4 class="text-center">Appointments Dynamics</h4>
+        <div id="appointmentsByDateChart" style="width: 100%; height: 400px;"></div>
+    </div>
+</div>
+
+@section Scripts {
+    <script type="text/javascript" src="https://www.gstatic.com/charts/loader.js"></script>
+    <script type="text/javascript">
+        google.charts.load('current', {'packages':['corechart', 'bar']});
+
+        google.charts.setOnLoadCallback(drawDoctorWorkloadChart);
+        google.charts.setOnLoadCallback(drawAppointmentsByDateChart);
+
+        document.getElementById('applyFilterBtn').addEventListener('click', () => {
+            drawDoctorWorkloadChart();
+            drawAppointmentsByDateChart();
+        });
+
+        document.getElementById('clearFilterBtn').addEventListener('click', () => {
+            document.getElementById('startDate').value = '';
+            document.getElementById('endDate').value = '';
+            drawDoctorWorkloadChart();
+            drawAppointmentsByDateChart();
+        });
+
+        function getFilterQueryString() {
+            const startDate = document.getElementById('startDate').value;
+            const endDate = document.getElementById('endDate').value;
+            const params = new URLSearchParams();
+
+            if (startDate) params.append('startDate', startDate);
+            if (endDate) params.append('endDate', endDate);
+
+            const queryString = params.toString();
+            return queryString ? `?${queryString}` : '';
+        }
+
+        async function drawDoctorWorkloadChart() {
+            const queryParams = getFilterQueryString();
+            const response = await fetch(`/api/chart/doctor-workload${queryParams}`);
+            const dataJson = await response.json();
+
+            const data = new google.visualization.DataTable();
+            data.addColumn('string', 'Doctor');
+            data.addColumn('number', 'Appointments Count');
+
+            if (dataJson.length === 0) {
+                data.addRow(['No Data', 0]);
+            } else {
+                dataJson.forEach(item => {
+                    data.addRow([item.doctorName, item.appointmentsCount]);
+                });
+            }
+
+            const options = {
+                pieHole: 0.4,
+                chartArea: {width: '80%', height: '80%'}
+            };
+
+            const chart = new google.visualization.PieChart(document.getElementById('doctorWorkloadChart'));
+            chart.draw(data, options);
+        }
+
+        async function drawAppointmentsByDateChart() {
+            const queryParams = getFilterQueryString();
+            const response = await fetch(`/api/chart/appointments-by-date${queryParams}`);
+            const dataJson = await response.json();
+
+            const data = new google.visualization.DataTable();
+            data.addColumn('string', 'Date');
+            data.addColumn('number', 'Appointments Count');
+
+            if (dataJson.length === 0) {
+                 data.addRow(['No Data', 0]);
+            } else {
+                dataJson.forEach(item => {
+                    data.addRow([item.date, item.appointmentsCount]);
+                });
+            }
+
+            const options = {
+                legend: { position: 'none' },
+                vAxis: { format: '0' },
+                chartArea: {width: '80%', height: '80%'}
+            };
+
+            const chart = new google.visualization.ColumnChart(document.getElementById('appointmentsByDateChart'));
+            chart.draw(data, options);
+        }
+    </script>
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Home\Privacy.cshtml ---
+@{
+    ViewData["Title"] = "Privacy Policy";
+}
+<h1>@ViewData["Title"]</h1>
+
+<p>Use this page to detail your site's privacy policy.</p>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Invoices\Create.cshtml ---
+@model WebMVC.Infrastructure.models.Invoice
+
+<h2>Generate Invoice</h2>
+<div class="row">
+    <div class="col-md-4">
+        <form asp-action="Create" method="post">
+            <div class="form-group mb-3">
+                <label class="control-label">Appointment</label>
+                <select name="Appointmentid" class="form-control" asp-items="ViewBag.Appointmentid" required></select>
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Amount</label>
+                <input type="number" step="0.01" name="Amount" class="form-control" required />
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Payment Status</label>
+                <select name="Paymentstatus" class="form-control" required>
+                    <option value="Unpaid">Unpaid</option>
+                    <option value="Paid">Paid</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Create</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Invoices\Delete.cshtml ---
+@model WebMVC.Infrastructure.models.Invoice
+
+<h2>Delete Invoice</h2>
+
+<h3>Are you sure you want to delete this invoice?</h3>
+<div>
+    <dl class="row mt-3">
+        <dt class="col-sm-3">Appointment</dt>
+        <dd class="col-sm-9">@Model.Appointment.Datetime.ToString("g") - @Model.Appointment.Patient.IdNavigation.Name</dd>
+
+        <dt class="col-sm-3">Amount</dt>
+        <dd class="col-sm-9">$@Model.Amount</dd>
+
+        <dt class="col-sm-3">Status</dt>
+        <dd class="col-sm-9">@Model.Paymentstatus</dd>
+    </dl>
+
+    <form asp-action="Delete" method="post">
+        <input type="hidden" asp-for="Id" />
+        <button type="submit" class="btn btn-danger">Yes, Delete</button>
+        <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+    </form>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Invoices\Edit.cshtml ---
+@model WebMVC.Infrastructure.models.Invoice
+
+<h2>Edit Invoice</h2>
+<div class="row">
+    <div class="col-md-4">
+        <form asp-action="Edit" method="post">
+            <input type="hidden" asp-for="Id" />
+            <div class="form-group mb-3">
+                <label class="control-label">Appointment</label>
+                <select asp-for="Appointmentid" class="form-control" asp-items="ViewBag.Appointmentid" required></select>
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Amount</label>
+                <input type="number" step="0.01" asp-for="Amount" class="form-control" required />
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Payment Status</label>
+                <select asp-for="Paymentstatus" class="form-control" required>
+                    <option value="Unpaid">Unpaid</option>
+                    <option value="Paid">Paid</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Save</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Invoices\Index.cshtml ---
+@model IEnumerable<WebMVC.Infrastructure.models.Invoice>
+
+<h2>Invoices</h2>
+<p><a asp-action="Create" class="btn btn-primary">Generate Invoice</a></p>
+
+@if (TempData["Error"] != null)
+{
+    <div class="alert alert-danger">@TempData["Error"]</div>
+}
+
+<table class="table">
+    <thead>
+        <tr>
+            <th>Appointment</th>
+            <th>Amount</th>
+            <th>Status</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var item in Model)
+        {
+            <tr>
+                <td>@item.Appointment.Datetime.ToString("g") - @item.Appointment.Patient.IdNavigation.Name</td>
+                <td>$@item.Amount</td>
+                <td>
+                    <span class="badge @(item.Paymentstatus == "Paid" ? "bg-success" : "bg-warning text-dark")">
+                        @item.Paymentstatus
+                    </span>
+                </td>
+                <td>
+                    @if (item.Paymentstatus != "Paid")
+                    {
+                        <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
+                        <form asp-action="Pay" method="post" style="display:inline;">
+                            <input type="hidden" name="id" value="@item.Id" />
+                            <button type="submit" class="btn btn-sm btn-success" onclick="return confirm('Confirm payment of $@item.Amount from balance?');">Pay</button>
+                        </form>
+                    }
+                    <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Manage\Index.cshtml ---
+@model WebMVC.Infrastructure.models.User
+
+@{
+    ViewData["Title"] = "Manage Profile";
+}
+
+<div class="container py-5">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h1>My Profile</h1>
+        <span class="badge bg-secondary px-3 py-2">Role: @Model.Usertype</span>
+    </div>
+
+    @if (TempData["SuccessMessage"] != null)
+    {
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            @TempData["SuccessMessage"]
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    }
+    @if (TempData["ErrorMessage"] != null)
+    {
+        <div class="alert alert-danger alert-dismissible fade show" role="alert">
+            @TempData["ErrorMessage"]
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    }
+
+    <div class="row g-4">
+        <div class="col-md-7">
+            <div class="card shadow-sm border-0">
+                <div class="card-header bg-white py-3">
+                    <h5 class="mb-0 text-primary">Personal Details</h5>
+                </div>
+                <div class="card-body">
+                    <form asp-action="UpdateProfile" method="post">
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Email Address</label>
+                            <input class="form-control bg-light" value="@Model.Email" readonly />
+                            <div class="form-text">Contact support to change your email.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label asp-for="Name" class="form-label fw-bold">Full Name</label>
+                            <input name="name" class="form-control" value="@Model.Name" required />
+                        </div>
+
+                        <div class="mb-3">
+                            <label asp-for="PhoneNumber" class="form-label fw-bold">Phone Number</label>
+                            <input name="phoneNumber" class="form-control" value="@Model.PhoneNumber" />
+                        </div>
+
+                        <button type="submit" class="btn btn-primary px-4">Update Profile</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-5">
+            @if (User.IsInRole("patient") && Model.Patient != null)
+            {
+                <div class="card shadow-sm border-0 mb-4 bg-light">
+                    <div class="card-body text-center py-4">
+                        <div class="text-uppercase small fw-bold text-muted mb-2">Available Balance</div>
+                        <h2 class="display-5 fw-bold text-success mb-3">$@Model.Patient.Balance</h2>
+
+                        <form asp-action="TopUpBalance" method="post">
+                            <div class="input-group">
+                                <span class="input-group-text bg-white">$</span>
+                                <input type="number" name="amount" class="form-control" placeholder="0.00" min="1" step="0.01" required>
+                                <button class="btn btn-success" type="submit">Add Funds</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            }
+
+            <div class="card shadow-sm border-danger border-opacity-25">
+                <div class="card-body py-4">
+                    <h5 class="text-danger mb-3">Danger Zone</h5>
+                    <p class="text-muted small">Once you delete your account, there is no going back. Please be certain.</p>
+                    <button type="button" class="btn btn-outline-danger w-100" data-bs-toggle="modal" data-bs-target="#deleteAccountModal">
+                        Delete My Account
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="deleteAccountModal" tabindex="-1" aria-labelledby="deleteModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header border-0">
+                <h5 class="modal-title fw-bold" id="deleteModalLabel">Are you absolutely sure?</h5>
+                <button type="button" class="btn-close" data-bs-close="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body text-muted">
+                This action will permanently delete your profile and all associated local data.
+                If you have existing medical appointments, you must cancel them first or contact the clinic.
+            </div>
+            <div class="modal-footer border-0">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <form asp-action="DeleteAccount" method="post">
+                    <button type="submit" class="btn btn-danger px-4">Yes, Delete Everything</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Patients\Create.cshtml ---
+@model WebMVC.Infrastructure.models.Patient
+
+<h2>Register New Patient</h2>
+
+@if (ViewBag.ErrorMessage != null)
+{
+    <div class="alert alert-danger">
+        @ViewBag.ErrorMessage
+    </div>
+}
+
+<div asp-validation-summary="All" class="text-danger font-weight-bold"></div>
+
+<div class="row">
+    <div class="col-md-6">
+        <form asp-action="Create" method="post">
+            <div class="form-group mb-3">
+                <label class="control-label">Full Name</label>
+                <input type="text" name="name" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Email</label>
+                <input type="email" name="email" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Password</label>
+                <input type="password" name="password" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Phone</label>
+                <input type="text" name="phone" class="form-control" />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Address</label>
+                <input type="text" name="address" class="form-control" />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Gender</label>
+                <input type="text" name="gender" class="form-control" />
+            </div>
+
+            <div class="form-group mb-4">
+                <label class="control-label">Date of Birth</label>
+                <input type="date" name="dateofbirth" class="form-control" required />
+            </div>
+
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Register</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Patients\Delete.cshtml ---
+@model WebMVC.Infrastructure.models.Patient
+
+<h2>Delete Patient</h2>
+
+<div class="alert alert-danger">
+    <h4>Are you sure you want to delete this patient?</h4>
+    <p>This will also remove the associated user account and all financial history.</p>
+</div>
+
+<div>
+    <dl class="row">
+        <dt class="col-sm-3">Name</dt>
+        <dd class="col-sm-9">@Model.IdNavigation.Name</dd>
+
+        <dt class="col-sm-3">Email</dt>
+        <dd class="col-sm-9">@Model.IdNavigation.Email</dd>
+
+        <dt class="col-sm-3">Current Balance</dt>
+        <dd class="col-sm-9">$@Model.Balance</dd>
+    </dl>
+
+    <form asp-action="Delete" method="post">
+        <input type="hidden" asp-for="Id" />
+        <button type="submit" class="btn btn-danger">Confirm Delete</button>
+        <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+    </form>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Patients\Edit.cshtml ---
+@model WebMVC.Infrastructure.models.Patient
+
+<h2>Edit Patient Profile</h2>
+
+@if (TempData["ErrorMessage"] != null)
+{
+    <div class="alert alert-danger fw-bold">
+        @TempData["ErrorMessage"]
+    </div>
+}
+
+<div class="row">
+    <div class="col-md-6">
+        <form asp-action="Edit" method="post">
+            <input type="hidden" asp-for="Id" />
+
+            <div class="form-group mb-3">
+                <label class="control-label">Full Name</label>
+                <input type="text" name="name" value="@Model.IdNavigation?.Name" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Email</label>
+                <input type="email" name="email" value="@Model.IdNavigation?.Email" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Phone</label>
+                <input type="text" name="phone" value="@Model.Phone" class="form-control" />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Address</label>
+                <input type="text" name="address" value="@Model.Address" class="form-control" />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Gender</label>
+                <input type="text" name="gender" value="@Model.Gender" class="form-control" />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Date of Birth</label>
+                <input type="date" name="dateofbirth" value="@(Model.Dateofbirth.HasValue? Model.Dateofbirth.Value.ToString("yyyy-MM-dd") : "")" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-3">
+                <label class="control-label">Balance</label>
+                <input type="number" name="balance" step="0.01" value="@Model.Balance" class="form-control" required />
+            </div>
+
+            <div class="form-group mb-4">
+                <label class="control-label fw-bold">Medical History Notes</label>
+                <textarea name="medicalHistory" class="form-control" rows="10">@Model.MedicalHistory</textarea>
+            </div>
+
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Save Changes</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Patients\Index.cshtml ---
+@model IEnumerable<WebMVC.Infrastructure.models.Patient>
+
+<h2>Patients Directory</h2>
+
+@if (TempData["ErrorMessage"] != null)
+{
+    <div class="alert alert-danger">
+        @TempData["ErrorMessage"]
+    </div>
+}
+
+<p><a asp-action="Create" class="btn btn-success">Register Patient</a></p>
+
+<table class="table">
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Email</th>
+            <th>Phone</th>
+            <th>Balance</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var item in Model)
+        {
+            <tr>
+                <td>@item.IdNavigation.Name</td>
+                <td>@item.IdNavigation.Email</td>
+                <td>@item.Phone</td>
+                <td>$@item.Balance</td>
+                <td>
+                    <form asp-action="TopUp" method="post" class="d-inline">
+                        <input type="hidden" name="id" value="@item.Id" />
+                        <input type="number" name="amount" step="0.01" min="1" style="width: 80px;" required />
+                        <button type="submit" class="btn btn-sm btn-info">Add Funds</button>
+                    </form>
+                    <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
+                    <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Prescriptions\Create.cshtml ---
+@model WebMVC.Infrastructure.models.Prescription
+
+<h2>Issue Prescription</h2>
+<div class="row">
+    <div class="col-md-4">
+        <form asp-action="Create" method="post">
+            <div class="form-group mb-3">
+                <label class="control-label">Appointment</label>
+                <select name="Appointmentid" class="form-control" asp-items="ViewBag.Appointmentid" required></select>
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Medication Name</label>
+                <input type="text" name="MedicationName" class="form-control" placeholder="Наприклад: Paracetamol 500mg" required />
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Dosage Instructions</label>
+                <input type="text" name="Dosage" class="form-control" required />
+            </div>
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Create</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Prescriptions\Delete.cshtml ---
+@model WebMVC.Infrastructure.models.Prescription
+
+<h2>Delete Prescription</h2>
+
+<h3>Are you sure you want to delete this medication from the prescription?</h3>
+<div>
+    <dl class="row mt-3">
+        <dt class="col-sm-3">Appointment</dt>
+        <dd class="col-sm-9">@Model.Appointment.Datetime.ToString("g") - @Model.Appointment.Patient.IdNavigation.Name</dd>
+
+        <dt class="col-sm-3">Medication</dt>
+        <dd class="col-sm-9">@Model.Medication.Name</dd>
+
+        <dt class="col-sm-3">Dosage</dt>
+        <dd class="col-sm-9">@Model.Dosage</dd>
+    </dl>
+
+    <form asp-action="Delete" method="post">
+        <input type="hidden" asp-for="Id" />
+        <button type="submit" class="btn btn-danger">Yes, Delete</button>
+        <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+    </form>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Prescriptions\Edit.cshtml ---
+@model WebMVC.Infrastructure.models.Prescription
+
+<h2>Edit Prescription</h2>
+<div class="row">
+    <div class="col-md-4">
+        <form asp-action="Edit" method="post">
+            <input type="hidden" asp-for="Id" />
+            <div class="form-group mb-3">
+                <label class="control-label">Appointment</label>
+                <select asp-for="Appointmentid" class="form-control" asp-items="ViewBag.Appointmentid" required></select>
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Medication Name</label>
+                <input type="text" name="MedicationName" value="@ViewBag.MedicationName" class="form-control" required />
+            </div>
+            <div class="form-group mb-3">
+                <label class="control-label">Dosage Instructions</label>
+                <input asp-for="Dosage" class="form-control" required />
+            </div>
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary">Save Changes</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Prescriptions\Index.cshtml ---
+@model IEnumerable<WebMVC.Infrastructure.models.Prescription>
+
+<h2>Prescriptions</h2>
+<p><a asp-action="Create" class="btn btn-primary">Issue Prescription</a></p>
+
+<table class="table">
+    <thead>
+        <tr>
+            <th>Appointment</th>
+            <th>Medications</th>
+            <th>Dosages</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var group in Model.GroupBy(p => p.Appointment))
+        {
+            <tr>
+                <td>@group.Key.Datetime.ToString("g") - @group.Key.Patient.IdNavigation.Name</td>
+
+                <td>
+                    @foreach (var item in group)
+                    {
+                        <div class="mb-1">
+                            <span class="small">@item.Medication.Name:</span>
+                            <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
+                            <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
+                        </div>
+                    }
+                </td>
+
+                <td>
+                    <ul class="list-unstyled mb-0">
+                        @foreach (var item in group)
+                        {
+                            <li>@item.Dosage</li>
+                        }
+                    </ul>
+                </td>
+
+                <td>
+                    @foreach (var item in group)
+                    {
+                        <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary mb-1">Edit @item.Medication.Name</a>
+                
+                        <br />
+                    }
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Shared\Error.cshtml ---
+@model ErrorViewModel
+@{
+    ViewData["Title"] = "Error";
+}
+
+<h1 class="text-danger">Error.</h1>
+<h2 class="text-danger">An error occurred while processing your request.</h2>
+
+@if (Model.ShowRequestId)
+{
+    <p>
+        <strong>Request ID:</strong> <code>@Model.RequestId</code>
+    </p>
+}
+
+<h3>Development Mode</h3>
+<p>
+    Swapping to <strong>Development</strong> environment will display more detailed information about the error that occurred.
+</p>
+<p>
+    <strong>The Development environment shouldn't be enabled for deployed applications.</strong>
+    It can result in displaying sensitive information from exceptions to end users.
+    For local debugging, enable the <strong>Development</strong> environment by setting the <strong>ASPNETCORE_ENVIRONMENT</strong> environment variable to <strong>Development</strong>
+    and restarting the app.
+</p>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Shared\_Layout.cshtml ---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@ViewData["Title"] - Clinic App</title>
+    <link rel="stylesheet" href="~/css/bootstrap.min.css" />
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+</head>
+<body>
+    <header>
+        <nav class="navbar navbar-expand-sm navbar-toggleable-sm navbar-light bg-white border-bottom shadow-sm mb-3">
+            <div class="container-fluid">
+                <a class="navbar-brand fw-bold text-primary" asp-area="" asp-controller="Home" asp-action="Index">Clinic App</a>
+                <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target=".navbar-collapse">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+                <div class="navbar-collapse collapse d-sm-inline-flex justify-content-between">
+                    <ul class="navbar-nav flex-grow-1">
+                        <li class="nav-item">
+                            <a class="nav-link text-dark" asp-controller="Home" asp-action="Index">Home</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link text-dark" asp-controller="Doctors" asp-action="Index">Doctors</a>
+                        </li>
+
+                        @if (User.Identity != null && User.Identity.IsAuthenticated)
+                        {
+                            <li class="nav-item">
+                                <a class="nav-link text-dark" asp-controller="Appointments" asp-action="Index">Appointments</a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link text-dark" asp-controller="Prescriptions" asp-action="Index">Prescriptions</a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link text-dark" asp-controller="Invoices" asp-action="Index">Invoices</a>
+                            </li>
+
+                            @if (User.IsInRole("admin") || User.IsInRole("doctor"))
+                            {
+                                <li class="nav-item">
+                                    <a class="nav-link text-dark" asp-controller="Patients" asp-action="Index">Patients</a>
+                                </li>
+                            }
+
+                            <li class="nav-item">
+                                <a class="nav-link text-dark" asp-controller="Manage" asp-action="Index">My Profile</a>
+                            </li>
+                        }
+                    </ul>
+                    <partial name="_LoginPartial" />
+                </div>
+            </div>
+        </nav>
+    </header>
+    <div class="container main-container shadow-sm">
+        <main role="main" class="pb-3">
+            @RenderBody()
+        </main>
+    </div>
+
+    <footer class="border-top footer text-muted bg-white py-3 text-center">
+        <div class="container">
+            &copy; 2026 - Clinic App
+        </div>
+    </footer>
+    <script src="~/lib/jquery/dist/jquery.min.js"></script>
+    <script src="~/lib/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="~/js/site.js" asp-append-version="true"></script>
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Shared\_LoginPartial.cshtml ---
+@using Microsoft.AspNetCore.Identity
+@using WebMVC.Infrastructure.models
+@inject SignInManager<User> SignInManager
+@inject UserManager<User> UserManager
+
+<ul class="navbar-nav">
+    @if (SignInManager.IsSignedIn(User))
+    {
+        <li class="nav-item">
+            <span class="nav-link text-dark">Hello, @UserManager.GetUserName(User)!</span>
+        </li>
+        <li class="nav-item">
+            <form class="form-inline" asp-controller="Account" asp-action="Logout" method="post">
+                <button type="submit" class="nav-link btn btn-link text-dark" style="cursor: pointer;">Logout</button>
+            </form>
+        </li>
+    }
+    else
+    {
+        <li class="nav-item">
+            <a class="nav-link text-dark" asp-controller="Account" asp-action="Register">Register</a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link text-dark" asp-controller="Account" asp-action="Login">Login</a>
+        </li>
+    }
+</ul>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\Shared\_ValidationScriptsPartial.cshtml ---
+<script src="~/lib/jquery-validation/dist/jquery.validate.min.js"></script>
+<script src="~/lib/jquery-validation-unobtrusive/jquery.validate.unobtrusive.min.js"></script>
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\_ViewImports.cshtml ---
+@using WebMVC
+@using WebMVC.Models
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Views\_ViewStart.cshtml ---
+@{
+    Layout = "_Layout";
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\Program.cs ---
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using WebMVC.Infrastructure.models;
+using WebMVC.Infrastructure.Services;
+using WebMVC;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddControllersWithViews();
+
+builder.Services.AddDbContext<applicationdbcontext>(options =>
+    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+builder.Services.AddIdentity<User, IdentityRole<int>>(options => {
+    options.Password.RequireDigit = false;
+    options.Password.RequiredLength = 3;
+    options.Password.RequireNonAlphanumeric = false;
+    options.Password.RequireUppercase = false;
+    options.Password.RequireLowercase = false;
+})
+.AddEntityFrameworkStores<applicationdbcontext>();
+
+builder.Services.AddScoped<IDataPortServiceFactory<Appointment>, AppointmentDataPortServiceFactory>();
+
+var app = builder.Build();
+
+using (var scope = app.Services.CreateScope())
+{
+    var services = scope.ServiceProvider;
+    try
+    {
+        var userManager = services.GetRequiredService<UserManager<User>>();
+        var rolesManager = services.GetRequiredService<RoleManager<IdentityRole<int>>>();
+        await RoleInitializer.InitializeAsync(userManager, rolesManager);
+    }
+    catch (Exception ex)
+    {
+        var logger = services.GetRequiredService<ILogger<Program>>();
+        logger.LogError(ex, "An error occurred while seeding the database.");
+    }
+}
+
+if (!app.Environment.IsDevelopment())
+{
+    app.UseExceptionHandler("/Home/Error");
+    app.UseHsts();
+}
+
+app.UseHttpsRedirection();
+app.UseStaticFiles();
+
+app.UseRouting();
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapControllerRoute(
+    name: "default",
+    pattern: "{controller=Home}/{action=Index}/{id?}");
+
+app.Run();
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC\RoleInitializer.cs ---
+using Microsoft.AspNetCore.Identity;
+using System.Threading.Tasks;
+using WebMVC.Infrastructure.models;
+
+namespace WebMVC;
+
+public class RoleInitializer
+{
+    public static async Task InitializeAsync(UserManager<User> userManager, RoleManager<IdentityRole<int>> roleManager)
+    {
+        string[] roles = { "admin", "doctor", "patient" };
+        foreach (var role in roles)
+        {
+            if (await roleManager.FindByNameAsync(role) == null)
+            {
+                await roleManager.CreateAsync(new IdentityRole<int>(role));
+            }
+        }
+
+        string adminEmail = "nikitaslobozhanin@knu.ua";
+        if (await userManager.FindByNameAsync(adminEmail) == null)
+        {
+            User admin = new User { Email = adminEmail, UserName = adminEmail, Name = "Nikita Admin", Usertype = "Admin" };
+            var result = await userManager.CreateAsync(admin, "Qwerty_1");
+            if (result.Succeeded)
+            {
+                await userManager.AddToRoleAsync(admin, "admin");
+            }
+        }
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Administrator.cs ---
+using System;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Administrator
+{
+    public int Id { get; set; }
+
+    public string? Department { get; set; }
+
+    public virtual User IdNavigation { get; set; } = null!;
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\applicationdbcontext.cs ---
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class applicationdbcontext : IdentityDbContext<User, IdentityRole<int>, int>
+{
+    public applicationdbcontext(DbContextOptions<applicationdbcontext> options) : base(options)
+    {
+    }
+
+    public virtual DbSet<Administrator> Administrators { get; set; } = null!;
+    public virtual DbSet<Appointment> Appointments { get; set; } = null!;
+    public virtual DbSet<Doctor> Doctors { get; set; } = null!;
+    public virtual DbSet<Invoice> Invoices { get; set; } = null!;
+    public virtual DbSet<Medication> Medications { get; set; } = null!;
+    public virtual DbSet<Patient> Patients { get; set; } = null!;
+    public virtual DbSet<Payment> Payments { get; set; } = null!;
+    public virtual DbSet<Prescription> Prescriptions { get; set; } = null!;
+    public virtual DbSet<Specialization> Specializations { get; set; } = null!;
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<Administrator>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Administrators_pkey");
+            entity.ToTable("Administrators");
+            entity.Property(e => e.Id).ValueGeneratedNever().HasColumnName("Id");
+            entity.Property(e => e.Department).HasMaxLength(255).HasColumnName("Department");
+            entity.HasOne(d => d.IdNavigation).WithOne(p => p.Administrator)
+                .HasForeignKey<Administrator>(d => d.Id).HasConstraintName("Administrators_Id_fkey");
+        });
+
+        modelBuilder.Entity<Appointment>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Appointments_pkey");
+            entity.ToTable("Appointments");
+            entity.Property(e => e.Id).HasColumnName("Id");
+            entity.Property(e => e.Datetime).HasColumnType("timestamp without time zone").HasColumnName("DateTime");
+            entity.Property(e => e.Doctorid).HasColumnName("DoctorId");
+            entity.Property(e => e.Durationminutes).HasColumnName("DurationMinutes");
+            entity.Property(e => e.Patientid).HasColumnName("PatientId");
+            entity.Property(e => e.Status).HasMaxLength(50).HasColumnName("Status");
+            entity.HasOne(d => d.Doctor).WithMany(p => p.Appointments)
+                .HasForeignKey(d => d.Doctorid).OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("Appointments_DoctorId_fkey");
+            entity.HasOne(d => d.Patient).WithMany(p => p.Appointments)
+                .HasForeignKey(d => d.Patientid).OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("Appointments_PatientId_fkey");
+        });
+
+        modelBuilder.Entity<Doctor>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Doctors_pkey");
+            entity.ToTable("Doctors");
+            entity.Property(e => e.Id).ValueGeneratedNever().HasColumnName("Id");
+            entity.HasOne(d => d.IdNavigation).WithOne(p => p.Doctor)
+                .HasForeignKey<Doctor>(d => d.Id).HasConstraintName("Doctors_Id_fkey");
+
+            entity.HasMany(d => d.Specializations).WithMany(p => p.Doctors)
+                .UsingEntity<Dictionary<string, object>>("DoctorSpecialization",
+                r => r.HasOne<Specialization>().WithMany().HasForeignKey("SpecializationId").HasConstraintName("DoctorSpecializations_SpecializationId_fkey"),
+                l => l.HasOne<Doctor>().WithMany().HasForeignKey("DoctorId").HasConstraintName("DoctorSpecializations_DoctorId_fkey"),
+                j => { j.HasKey("DoctorId", "SpecializationId").HasName("DoctorSpecializations_pkey"); j.ToTable("DoctorSpecializations"); });
+        });
+
+        modelBuilder.Entity<Invoice>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Invoices_pkey");
+            entity.ToTable("Invoices");
+            entity.HasIndex(e => e.Appointmentid, "Invoices_AppointmentId_key").IsUnique();
+            entity.Property(e => e.Id).HasColumnName("Id");
+            entity.Property(e => e.Amount).HasPrecision(10, 2).HasColumnName("Amount");
+            entity.Property(e => e.Appointmentid).HasColumnName("AppointmentId");
+            entity.Property(e => e.Paymentstatus).HasMaxLength(50).HasColumnName("PaymentStatus");
+            entity.HasOne(d => d.Appointment).WithOne(p => p.Invoice)
+                .HasForeignKey<Invoice>(d => d.Appointmentid).OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("Invoices_AppointmentId_fkey");
+        });
+
+        modelBuilder.Entity<Medication>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Medications_pkey");
+            entity.ToTable("Medications");
+            entity.HasIndex(e => e.Name, "Medications_Name_key").IsUnique();
+            entity.Property(e => e.Id).HasColumnName("Id");
+            entity.Property(e => e.Name).HasMaxLength(255).HasColumnName("Name");
+        });
+
+        modelBuilder.Entity<Patient>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Patients_pkey");
+            entity.ToTable("Patients");
+            entity.Property(e => e.Id).ValueGeneratedNever().HasColumnName("Id");
+            entity.Property(e => e.Address).HasColumnName("Address");
+            entity.Property(e => e.Balance).HasPrecision(10, 2).HasDefaultValueSql("0.00").HasColumnName("Balance");
+            entity.Property(e => e.Dateofbirth).HasColumnName("DateOfBirth");
+            entity.Property(e => e.Gender).HasMaxLength(20).HasColumnName("Gender");
+            entity.Property(e => e.MedicalHistory).HasDefaultValueSql("''::text").HasColumnName("MedicalHistory");
+            entity.Property(e => e.Phone).HasMaxLength(50).HasColumnName("Phone");
+            entity.HasOne(d => d.IdNavigation).WithOne(p => p.Patient)
+                .HasForeignKey<Patient>(d => d.Id).HasConstraintName("Patients_Id_fkey");
+        });
+
+        modelBuilder.Entity<Payment>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Payments_pkey");
+            entity.ToTable("Payments");
+            entity.HasIndex(e => e.Invoiceid, "Payments_InvoiceId_key").IsUnique();
+            entity.Property(e => e.Id).HasColumnName("Id");
+            entity.Property(e => e.Amount).HasPrecision(10, 2).HasColumnName("Amount");
+            entity.Property(e => e.Invoiceid).HasColumnName("InvoiceId");
+            entity.Property(e => e.Paymentdate).HasColumnType("timestamp without time zone").HasColumnName("PaymentDate");
+            entity.Property(e => e.Status).HasMaxLength(50).HasColumnName("Status");
+            entity.HasOne(d => d.Invoice).WithOne(p => p.Payment)
+                .HasForeignKey<Payment>(d => d.Invoiceid).OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("Payments_InvoiceId_fkey");
+        });
+
+        modelBuilder.Entity<Prescription>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Prescriptions_pkey");
+            entity.ToTable("Prescriptions");
+            entity.Property(e => e.Id).HasColumnName("Id");
+            entity.Property(e => e.Appointmentid).HasColumnName("AppointmentId");
+            entity.Property(e => e.Dosage).HasMaxLength(255).HasColumnName("Dosage");
+            entity.Property(e => e.Medicationid).HasColumnName("MedicationId");
+            entity.HasOne(d => d.Appointment).WithMany(p => p.Prescriptions)
+                .HasForeignKey(d => d.Appointmentid).OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("Prescriptions_AppointmentId_fkey");
+            entity.HasOne(d => d.Medication).WithMany(p => p.Prescriptions)
+                .HasForeignKey(d => d.Medicationid).OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("Prescriptions_MedicationId_fkey");
+        });
+
+        modelBuilder.Entity<Specialization>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("Specializations_pkey");
+            entity.ToTable("Specializations");
+            entity.HasIndex(e => e.Name, "Specializations_Name_key").IsUnique();
+            entity.Property(e => e.Id).HasColumnName("Id");
+            entity.Property(e => e.Name).HasMaxLength(255).HasColumnName("Name");
+        });
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Appointment.cs ---
+using System;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Appointment
+{
+    public int Id { get; set; }
+
+    public DateTime Datetime { get; set; }
+
+    public int Durationminutes { get; set; }
+
+    public string Status { get; set; } = null!;
+
+    public int Patientid { get; set; }
+
+    public int Doctorid { get; set; }
+
+    public virtual Doctor Doctor { get; set; } = null!;
+
+    public virtual Invoice? Invoice { get; set; }
+
+    public virtual Patient Patient { get; set; } = null!;
+
+    public virtual ICollection<Prescription> Prescriptions { get; set; } = new List<Prescription>();
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Doctor.cs ---
+using System;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Doctor
+{
+    public int Id { get; set; }
+
+    public virtual ICollection<Appointment> Appointments { get; set; } = new List<Appointment>();
+
+    public virtual User IdNavigation { get; set; } = null!;
+
+    public virtual ICollection<Specialization> Specializations { get; set; } = new List<Specialization>();
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Invoice.cs ---
+using System;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Invoice
+{
+    public int Id { get; set; }
+
+    public decimal Amount { get; set; }
+
+    public string Paymentstatus { get; set; } = null!;
+
+    public int Appointmentid { get; set; }
+
+    public virtual Appointment Appointment { get; set; } = null!;
+
+    public virtual Payment? Payment { get; set; }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Medication.cs ---
+using System;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Medication
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = null!;
+
+    public virtual ICollection<Prescription> Prescriptions { get; set; } = new List<Prescription>();
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Patient.cs ---
+using System;
+using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations.Schema;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Patient
+{
+    public int Id { get; set; }
+
+    public string? Phone { get; set; }
+
+    public string? Address { get; set; }
+
+    public string? Gender { get; set; }
+
+    public DateOnly? Dateofbirth { get; set; }
+
+    [Column("balance")]
+    public decimal Balance { get; set; }
+
+    [Column("medicalhistory")]
+    public string? MedicalHistory { get; set; }
+
+    public virtual User IdNavigation { get; set; } = null!;
+
+    public virtual ICollection<Appointment> Appointments { get; set; } = new List<Appointment>();
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Payment.cs ---
+using System;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Payment
+{
+    public int Id { get; set; }
+
+    public DateTime Paymentdate { get; set; }
+
+    public decimal Amount { get; set; }
+
+    public string Status { get; set; } = null!;
+
+    public int Invoiceid { get; set; }
+
+    public virtual Invoice Invoice { get; set; } = null!;
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Prescription.cs ---
+using System;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Prescription
+{
+    public int Id { get; set; }
+
+    public int Appointmentid { get; set; }
+
+    public int Medicationid { get; set; }
+
+    public string Dosage { get; set; } = null!;
+
+    public virtual Appointment Appointment { get; set; } = null!;
+
+    public virtual Medication Medication { get; set; } = null!;
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\Specialization.cs ---
+using System;
+using System.Collections.Generic;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class Specialization
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = null!;
+
+    public virtual ICollection<Doctor> Doctors { get; set; } = new List<Doctor>();
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\models\User.cs ---
+using Microsoft.AspNetCore.Identity;
+using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations.Schema;
+
+namespace WebMVC.Infrastructure.models;
+
+public partial class User : IdentityUser<int>
+{
+    public string Name { get; set; } = null!;
+
+    [Column("UserType")]
+    public string Usertype { get; set; } = null!;
+
+    public virtual Administrator? Administrator { get; set; }
+    public virtual Doctor? Doctor { get; set; }
+    public virtual Patient? Patient { get; set; }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\Services\AppointmentDataPortServiceFactory.cs ---
+using System;
+using Microsoft.AspNetCore.Identity;
+using WebMVC.Infrastructure.models;
+
+namespace WebMVC.Infrastructure.Services;
+
+public class AppointmentDataPortServiceFactory : IDataPortServiceFactory<Appointment>
+{
+    private readonly applicationdbcontext _context;
+    private readonly UserManager<User> _userManager;
+
+    public AppointmentDataPortServiceFactory(applicationdbcontext context, UserManager<User> userManager)
+    {
+        _context = context;
+        _userManager = userManager;
+    }
+
+    public IImportService<Appointment> GetImportService(string contentType)
+    {
+        if (contentType.Contains("spreadsheetml") || contentType.Contains("excel") || contentType.Contains("octet-stream") || contentType.Contains("empty") || contentType.Contains("multipart"))
+        {
+            return new AppointmentImportService(_context, _userManager);
+        }
+        throw new InvalidOperationException($"File format '{contentType}' is not supported. Please upload an .xlsx file.");
+    }
+
+    public IExportService<Appointment> GetExportService(string contentType)
+    {
+        if (contentType.Contains("spreadsheetml") || contentType.Contains("excel"))
+        {
+            return new AppointmentExportService(_context);
+        }
+        throw new InvalidOperationException($"File format '{contentType}' is not supported for export.");
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\Services\AppointmentExportService.cs ---
+using ClosedXML.Excel;
+using Microsoft.EntityFrameworkCore;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using WebMVC.Infrastructure.models;
+
+namespace WebMVC.Infrastructure.Services;
+
+public class AppointmentExportService : IExportService<Appointment>
+{
+    private readonly applicationdbcontext _context;
+    private static readonly IReadOnlyList<string> HeaderNames = new string[]
+    {
+        "Date and Time",
+        "Duration (min)",
+        "Status",
+        "Patient Name",
+        "Patient Phone"
+    };
+
+    public AppointmentExportService(applicationdbcontext context)
+    {
+        _context = context;
+    }
+
+    public async Task WriteToAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        if (!stream.CanWrite) throw new ArgumentException("Stream is not writable");
+
+        var appointments = await _context.Appointments
+            .Include(a => a.Doctor).ThenInclude(d => d.IdNavigation)
+            .Include(a => a.Patient).ThenInclude(p => p.IdNavigation)
+            .ToListAsync(cancellationToken);
+
+        var doctorGroups = appointments.GroupBy(a => a.Doctor.IdNavigation.Name);
+
+        using (var workbook = new XLWorkbook())
+        {
+            foreach (var group in doctorGroups)
+            {
+                var sheetName = group.Key.Length > 31 ? group.Key.Substring(0, 31) : group.Key;
+                var worksheet = workbook.Worksheets.Add(sheetName);
+                WriteHeaders(worksheet);
+                WriteAppointments(worksheet, group.ToList());
+            }
+            workbook.SaveAs(stream);
+        }
+    }
+
+    private void WriteHeaders(IXLWorksheet worksheet)
+    {
+        for (int i = 0; i < HeaderNames.Count; i++)
+        {
+            worksheet.Cell(1, i + 1).Value = HeaderNames[i];
+        }
+        worksheet.Row(1).Style.Font.Bold = true;
+    }
+
+    private void WriteAppointments(IXLWorksheet worksheet, List<Appointment> appointments)
+    {
+        int rowIndex = 2;
+        foreach (var app in appointments)
+        {
+            worksheet.Cell(rowIndex, 1).Value = app.Datetime.ToString("yyyy-MM-dd HH:mm");
+            worksheet.Cell(rowIndex, 2).Value = app.Durationminutes;
+            worksheet.Cell(rowIndex, 3).Value = app.Status;
+            worksheet.Cell(rowIndex, 4).Value = app.Patient.IdNavigation.Name;
+            worksheet.Cell(rowIndex, 5).Value = app.Patient.Phone ?? "N/A";
+            rowIndex++;
+        }
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\Services\AppointmentImportService.cs ---
+using ClosedXML.Excel;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using WebMVC.Infrastructure.models;
+
+namespace WebMVC.Infrastructure.Services;
+
+public class AppointmentImportService : IImportService<Appointment>
+{
+    private readonly applicationdbcontext _context;
+    private readonly UserManager<User> _userManager;
+
+    public AppointmentImportService(applicationdbcontext context, UserManager<User> userManager)
+    {
+        _context = context;
+        _userManager = userManager;
+    }
+
+    public async Task ImportFromStreamAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        if (!stream.CanRead) throw new ArgumentException("Stream cannot be read", nameof(stream));
+
+        using (XLWorkbook workBook = new XLWorkbook(stream))
+        {
+            foreach (IXLWorksheet worksheet in workBook.Worksheets)
+            {
+                var doctorName = worksheet.Name;
+                if (string.IsNullOrWhiteSpace(doctorName)) continue;
+
+                var doctor = await EnsureDoctorExistsAsync(doctorName, cancellationToken);
+
+                foreach (var row in worksheet.RowsUsed().Skip(1))
+                {
+                    await ProcessRowAsync(row, doctor, cancellationToken);
+                }
+            }
+        }
+
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task<Doctor> EnsureDoctorExistsAsync(string name, CancellationToken cancellationToken)
+    {
+        var user = await _context.Users.FirstOrDefaultAsync(u => u.Name == name && u.Usertype == "Doctor", cancellationToken);
+        if (user == null)
+        {
+            var email = $"{name.Replace(" ", "").ToLower()}@clinic.com";
+
+            // Якщо такий email раптом вже є, додаємо випадкові числа щоб уникнути конфлікту
+            if (await _userManager.FindByEmailAsync(email) != null)
+            {
+                email = $"{name.Replace(" ", "").ToLower()}{new Random().Next(100, 999)}@clinic.com";
+            }
+
+            user = new User
+            {
+                Name = name,
+                UserName = email,
+                Email = email,
+                Usertype = "Doctor"
+            };
+
+            var result = await _userManager.CreateAsync(user, "Imported_123!");
+            if (!result.Succeeded)
+            {
+                var errors = string.Join(", ", result.Errors.Select(e => e.Description));
+                throw new Exception($"Failed to create Doctor '{name}': {errors}");
+            }
+
+            await _userManager.AddToRoleAsync(user, "doctor");
+            var newDoctor = new Doctor { Id = user.Id };
+            _context.Doctors.Add(newDoctor);
+            await _context.SaveChangesAsync(cancellationToken);
+            return newDoctor;
+        }
+
+        var existingDoctor = await _context.Doctors.FirstOrDefaultAsync(d => d.Id == user.Id, cancellationToken);
+        if (existingDoctor == null)
+        {
+            existingDoctor = new Doctor { Id = user.Id };
+            _context.Doctors.Add(existingDoctor);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        return existingDoctor;
+    }
+
+    private async Task ProcessRowAsync(IXLRow row, Doctor doctor, CancellationToken cancellationToken)
+    {
+        var dateTimeStr = row.Cell(1).Value.ToString();
+        var durationStr = row.Cell(2).Value.ToString();
+        var statusStr = row.Cell(3).Value.ToString();
+        var patientName = row.Cell(4).Value.ToString();
+
+        if (string.IsNullOrWhiteSpace(dateTimeStr) || string.IsNullOrWhiteSpace(patientName)) return;
+
+        if (!DateTime.TryParse(dateTimeStr, out DateTime dateTime)) return;
+
+        // КРИТИЧНО ДЛЯ POSTGRESQL: Примусово знімаємо часовий пояс
+        dateTime = DateTime.SpecifyKind(dateTime, DateTimeKind.Unspecified);
+
+        if (!int.TryParse(durationStr, out int duration)) duration = 30;
+        if (string.IsNullOrWhiteSpace(statusStr)) statusStr = "Scheduled";
+
+        var patient = await EnsurePatientExistsAsync(patientName, cancellationToken);
+
+        var appointment = new Appointment
+        {
+            Datetime = dateTime,
+            Durationminutes = duration,
+            Status = statusStr,
+            Patientid = patient.Id,
+            Doctorid = doctor.Id
+        };
+
+        _context.Appointments.Add(appointment);
+    }
+
+    private async Task<Patient> EnsurePatientExistsAsync(string name, CancellationToken cancellationToken)
+    {
+        var user = await _context.Users.FirstOrDefaultAsync(u => u.Name == name && u.Usertype == "Patient", cancellationToken);
+        if (user == null)
+        {
+            var email = $"{name.Replace(" ", "").ToLower()}@patient.com";
+
+            if (await _userManager.FindByEmailAsync(email) != null)
+            {
+                email = $"{name.Replace(" ", "").ToLower()}{new Random().Next(100, 999)}@patient.com";
+            }
+
+            user = new User
+            {
+                Name = name,
+                UserName = email,
+                Email = email,
+                Usertype = "Patient"
+            };
+
+            var result = await _userManager.CreateAsync(user, "Imported_123!");
+            if (!result.Succeeded)
+            {
+                var errors = string.Join(", ", result.Errors.Select(e => e.Description));
+                throw new Exception($"Failed to create Patient '{name}': {errors}");
+            }
+
+            await _userManager.AddToRoleAsync(user, "patient");
+            var newPatient = new Patient
+            {
+                Id = user.Id,
+                Balance = 0,
+                MedicalHistory = "",
+                Phone = "",
+                Address = "",
+                Gender = ""
+            };
+            _context.Patients.Add(newPatient);
+            await _context.SaveChangesAsync(cancellationToken);
+            return newPatient;
+        }
+
+        var existingPatient = await _context.Patients.FirstOrDefaultAsync(p => p.Id == user.Id, cancellationToken);
+        if (existingPatient == null)
+        {
+            existingPatient = new Patient { Id = user.Id, Balance = 0, MedicalHistory = "", Phone = "", Address = "", Gender = "" };
+            _context.Patients.Add(existingPatient);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        return existingPatient;
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\Services\DataPortServiceFactory.cs ---
+using System;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace WebMVC.Infrastructure.Services;
+
+public class DataPortServiceFactory<TEntity> : IDataPortServiceFactory<TEntity> where TEntity : class
+{
+    private readonly IServiceProvider _serviceProvider;
+
+    public DataPortServiceFactory(IServiceProvider serviceProvider)
+    {
+        _serviceProvider = serviceProvider;
+    }
+
+    public IImportService<TEntity> GetImportService(string contentType)
+    {
+        // Робимо перевірку гнучкою, щоб браузер не блокував файли через дивні MIME-типи
+        if (contentType.Contains("spreadsheetml") || contentType.Contains("excel") || contentType.Contains("octet-stream") || contentType.Contains("empty"))
+        {
+            return _serviceProvider.GetRequiredService<IImportService<TEntity>>();
+        }
+        throw new InvalidOperationException($"Формат файлу '{contentType}' не підтримується. Завантажте .xlsx");
+    }
+
+    public IExportService<TEntity> GetExportService(string contentType)
+    {
+        if (contentType.Contains("spreadsheetml") || contentType.Contains("excel"))
+        {
+            return _serviceProvider.GetRequiredService<IExportService<TEntity>>();
+        }
+        throw new InvalidOperationException($"Формат файлу '{contentType}' не підтримується для експорту.");
+    }
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\Services\IDataPortServiceFactory.cs ---
+namespace WebMVC.Infrastructure.Services;
+
+public interface IDataPortServiceFactory<TEntity> where TEntity : class
+{
+    IImportService<TEntity> GetImportService(string contentType);
+    IExportService<TEntity> GetExportService(string contentType);
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\Services\IExportService.cs ---
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace WebMVC.Infrastructure.Services;
+
+public interface IExportService<TEntity> where TEntity : class
+{
+    Task WriteToAsync(Stream stream, CancellationToken cancellationToken);
+}
+
+--- FILE: C:\Users\Nikita\source\repos\ClinicApp\WebMVC.Infrastructure\Services\IImportService.cs ---
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace WebMVC.Infrastructure.Services;
+
+public interface IImportService<TEntity> where TEntity : class
+{
+    Task ImportFromStreamAsync(Stream stream, CancellationToken cancellationToken);
+}
+

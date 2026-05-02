@@ -1,0 +1,23 @@
+﻿@model WebMVC.Infrastructure.models.Prescription
+
+<h2>Delete Prescription</h2>
+
+<h3>Are you sure you want to delete this medication from the prescription?</h3>
+<div>
+    <dl class="row mt-3">
+        <dt class="col-sm-3">Appointment</dt>
+        <dd class="col-sm-9">@Model.Appointment.Datetime.ToString("g") - @Model.Appointment.Patient.IdNavigation.Name</dd>
+
+        <dt class="col-sm-3">Medication</dt>
+        <dd class="col-sm-9">@Model.Medication.Name</dd>
+
+        <dt class="col-sm-3">Dosage</dt>
+        <dd class="col-sm-9">@Model.Dosage</dd>
+    </dl>
+
+    <form asp-action="Delete" method="post">
+        <input type="hidden" asp-for="Id" />
+        <button type="submit" class="btn btn-danger">Yes, Delete</button>
+        <a asp-action="Index" class="btn btn-secondary">Cancel</a>
+    </form>
+</div>

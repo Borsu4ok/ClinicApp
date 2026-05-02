@@ -1,33 +1,49 @@
 ﻿@model IEnumerable<WebMVC.Infrastructure.models.Doctor>
 
-<h2>Doctors Directory</h2>
+@{
+    ViewData["Title"] = "Doctors";
+}
 
-<p>
-    <a asp-action="Create" class="btn btn-success">Add New Doctor</a>
-</p>
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h1>Our Medical Specialists</h1>
+    @if (User.IsInRole("admin"))
+    {
+        <a asp-action="Create" class="btn btn-success">Create New Doctor</a>
+    }
+</div>
 
-<table class="table">
-    <thead>
-        <tr>
-            <th>Name</th>
-            <th>Email</th>
-            <th>Specializations</th>
-            <th>Actions</th>
-        </tr>
-    </thead>
-    <tbody>
-        @foreach (var item in Model)
-        {
-            <tr>
-                <td>@item.IdNavigation.Name</td>
-                <td>@item.IdNavigation.Email</td>
-                <td>@string.Join(", ", item.Specializations.Select(s => s.Name))</td>
-                <td>
-                    <a asp-controller="Appointments" asp-action="Create" asp-route-doctorId="@item.Id" class="btn btn-sm btn-success">Book Appointment</a>
-                    <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
-                    <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
-                </td>
-            </tr>
-        }
-    </tbody>
-</table>
+@if (TempData["ErrorMessage"] != null)
+{
+    <div class="alert alert-danger">@TempData["ErrorMessage"]</div>
+}
+
+<div class="row row-cols-1 row-cols-md-3 g-4">
+    @foreach (var item in Model)
+    {
+        <div class="col">
+            <div class="card h-100 shadow-sm border-0">
+                <div class="card-body text-center">
+                    <img src="https://cdn-icons-png.flaticon.com/512/3774/3774299.png" alt="Doctor Avatar" class="img-fluid rounded-circle mb-3" style="width: 120px; height: 120px; object-fit: cover; border: 3px solid #f8f9fa;">
+
+                    <h5 class="card-title text-primary fw-bold mb-1">@item.IdNavigation.Name</h5>
+                    <p class="card-text text-muted small mb-3">@item.IdNavigation.Email</p>
+
+                    <div class="mb-3">
+                        @foreach (var spec in item.Specializations)
+                        {
+                            <span class="badge bg-info text-dark me-1 mb-1">@spec.Name</span>
+                        }
+                    </div>
+                </div>
+
+                @if (User.IsInRole("admin"))
+                {
+                    <div class="card-footer bg-transparent border-top-0 text-center pb-3 pt-0">
+                        <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-outline-warning mx-1 px-3">Edit</a>
+                        <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-outline-danger mx-1 px-3">Delete</a>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+</div>

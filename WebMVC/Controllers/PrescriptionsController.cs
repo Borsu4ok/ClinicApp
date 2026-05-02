@@ -37,48 +37,53 @@ public class PrescriptionsController : Controller
             .ToList();
 
         ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description");
-        ViewData["Medications"] = new MultiSelectList(_context.Medications, "Id", "Name");
-
         return View();
     }
 
     [HttpPost]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Create(int Appointmentid, int[] selectedMedications, string Dosage)
+    public async Task<IActionResult> Create(int Appointmentid, string MedicationName, string Dosage)
     {
-        if (selectedMedications == null || selectedMedications.Length == 0)
+        if (string.IsNullOrWhiteSpace(MedicationName) || string.IsNullOrWhiteSpace(Dosage))
         {
-            var appointments = _context.Appointments
-                .Include(a => a.Patient)
-                    .ThenInclude(p => p.IdNavigation)
-                .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name })
-                .ToList();
-
+            ModelState.AddModelError(string.Empty, "All fields are required.");
+            var appointments = _context.Appointments.Include(a => a.Patient).ThenInclude(p => p.IdNavigation)
+                .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name }).ToList();
             ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description", Appointmentid);
-            ViewData["Medications"] = new MultiSelectList(_context.Medications, "Id", "Name");
-            ModelState.AddModelError(string.Empty, "You must select at least one medication.");
             return View();
         }
 
-        foreach (var medId in selectedMedications)
+        var medication = await _context.Medications
+            .FirstOrDefaultAsync(m => m.Name.ToLower() == MedicationName.ToLower());
+
+        if (medication == null)
         {
-            var prescription = new Prescription
-            {
-                Appointmentid = Appointmentid,
-                Medicationid = medId,
-                Dosage = Dosage
-            };
-            _context.Prescriptions.Add(prescription);
+            medication = new Medication { Name = MedicationName };
+            _context.Medications.Add(medication);
+            await _context.SaveChangesAsync();
         }
 
+        var prescription = new Prescription
+        {
+            Appointmentid = Appointmentid,
+            Medicationid = medication.Id,
+            Dosage = Dosage
+        };
+
+        _context.Prescriptions.Add(prescription);
         await _context.SaveChangesAsync();
+
         return RedirectToAction(nameof(Index));
     }
+
     public async Task<IActionResult> Edit(int? id)
     {
         if (id == null) return NotFound();
 
-        var prescription = await _context.Prescriptions.FindAsync(id);
+        var prescription = await _context.Prescriptions
+            .Include(p => p.Medication)
+            .FirstOrDefaultAsync(p => p.Id == id);
+
         if (prescription == null) return NotFound();
 
         var appointments = _context.Appointments
@@ -88,36 +93,75 @@ public class PrescriptionsController : Controller
             .ToList();
 
         ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description", prescription.Appointmentid);
-        ViewData["Medicationid"] = new SelectList(_context.Medications, "Id", "Name", prescription.Medicationid);
+        ViewData["MedicationName"] = prescription.Medication.Name;
 
         return View(prescription);
     }
 
     [HttpPost]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Edit(int id, [Bind("Id,Appointmentid,Medicationid,Dosage")] Prescription prescription)
+    public async Task<IActionResult> Edit(int id, int Appointmentid, string MedicationName, string Dosage)
     {
-        if (id != prescription.Id) return NotFound();
+        var prescription = await _context.Prescriptions.FindAsync(id);
+        if (prescription == null) return NotFound();
 
-        ModelState.Remove("Appointment");
-        ModelState.Remove("Medication");
-
-        if (ModelState.IsValid)
+        if (string.IsNullOrWhiteSpace(MedicationName) || string.IsNullOrWhiteSpace(Dosage))
         {
-            _context.Update(prescription);
-            await _context.SaveChangesAsync();
-            return RedirectToAction(nameof(Index));
+            ModelState.AddModelError(string.Empty, "All fields are required.");
+            var appointments = _context.Appointments.Include(a => a.Patient).ThenInclude(p => p.IdNavigation)
+                .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name }).ToList();
+            ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description", Appointmentid);
+            ViewData["MedicationName"] = MedicationName;
+            return View(prescription);
         }
 
-        var appointments = _context.Appointments
-            .Include(a => a.Patient)
-                .ThenInclude(p => p.IdNavigation)
-            .Select(a => new { a.Id, Description = a.Datetime.ToString("g") + " - " + a.Patient.IdNavigation.Name })
-            .ToList();
+        var medication = await _context.Medications
+            .FirstOrDefaultAsync(m => m.Name.ToLower() == MedicationName.ToLower());
 
-        ViewData["Appointmentid"] = new SelectList(appointments, "Id", "Description", prescription.Appointmentid);
-        ViewData["Medicationid"] = new SelectList(_context.Medications, "Id", "Name", prescription.Medicationid);
+        if (medication == null)
+        {
+            medication = new Medication { Name = MedicationName };
+            _context.Medications.Add(medication);
+            await _context.SaveChangesAsync();
+        }
+
+        prescription.Appointmentid = Appointmentid;
+        prescription.Medicationid = medication.Id;
+        prescription.Dosage = Dosage;
+
+        _context.Update(prescription);
+        await _context.SaveChangesAsync();
+
+        return RedirectToAction(nameof(Index));
+    }
+
+    public async Task<IActionResult> Delete(int? id)
+    {
+        if (id == null) return NotFound();
+
+        var prescription = await _context.Prescriptions
+            .Include(p => p.Appointment)
+                .ThenInclude(a => a.Patient)
+                    .ThenInclude(p => p.IdNavigation)
+            .Include(p => p.Medication)
+            .FirstOrDefaultAsync(m => m.Id == id);
+
+        if (prescription == null) return NotFound();
 
         return View(prescription);
+    }
+
+    [HttpPost, ActionName("Delete")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteConfirmed(int id)
+    {
+        var prescription = await _context.Prescriptions.FindAsync(id);
+        if (prescription != null)
+        {
+            _context.Prescriptions.Remove(prescription);
+            await _context.SaveChangesAsync();
+        }
+
+        return RedirectToAction(nameof(Index));
     }
 }

@@ -3,6 +3,11 @@
 <h2>Invoices</h2>
 <p><a asp-action="Create" class="btn btn-primary">Generate Invoice</a></p>
 
+@if (TempData["Error"] != null)
+{
+    <div class="alert alert-danger">@TempData["Error"]</div>
+}
+
 <table class="table">
     <thead>
         <tr>
@@ -19,14 +24,9 @@
                 <td>@item.Appointment.Datetime.ToString("g") - @item.Appointment.Patient.IdNavigation.Name</td>
                 <td>$@item.Amount</td>
                 <td>
-                    @if (item.Paymentstatus == "Paid")
-                    {
-                        <span class="badge bg-success">Paid</span>
-                    }
-                    else
-                    {
-                        <span class="badge bg-warning text-dark">Unpaid</span>
-                    }
+                    <span class="badge @(item.Paymentstatus == "Paid" ? "bg-success" : "bg-warning text-dark")">
+                        @item.Paymentstatus
+                    </span>
                 </td>
                 <td>
                     @if (item.Paymentstatus != "Paid")
@@ -34,9 +34,10 @@
                         <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
                         <form asp-action="Pay" method="post" style="display:inline;">
                             <input type="hidden" name="id" value="@item.Id" />
-                            <button type="submit" class="btn btn-sm btn-success">Pay</button>
+                            <button type="submit" class="btn btn-sm btn-success" onclick="return confirm('Confirm payment of $@item.Amount from balance?');">Pay</button>
                         </form>
                     }
+                    <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
                 </td>
             </tr>
         }

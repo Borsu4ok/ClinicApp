@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations.Schema;
 
 namespace WebMVC.Infrastructure.models;
 
@@ -15,7 +16,13 @@ public partial class Patient
 
     public DateOnly? Dateofbirth { get; set; }
 
-    public virtual ICollection<Appointment> Appointments { get; set; } = new List<Appointment>();
+    [Column("balance")]
+    public decimal Balance { get; set; }
+
+    [Column("medicalhistory")]
+    public string? MedicalHistory { get; set; }
 
     public virtual User IdNavigation { get; set; } = null!;
+
+    public virtual ICollection<Appointment> Appointments { get; set; } = new List<Appointment>();
 }

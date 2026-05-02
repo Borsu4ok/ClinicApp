@@ -1,43 +1,63 @@
 ﻿@model WebMVC.Infrastructure.models.Doctor
 
+<link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+
 <h2>Edit Doctor Profile</h2>
 
 <div class="row">
-    <div class="col-md-4">
+    <div class="col-md-6">
         <form asp-action="Edit" method="post">
-            <input type="hidden" name="id" value="@Model.Id" />
+            <input type="hidden" asp-for="Id" />
+
             <div class="form-group mb-3">
-                <label class="control-label">Name</label>
+                <label class="control-label">Full Name</label>
                 <input type="text" name="name" value="@Model.IdNavigation.Name" class="form-control" required />
             </div>
+
             <div class="form-group mb-3">
                 <label class="control-label">Email</label>
                 <input type="email" name="email" value="@Model.IdNavigation.Email" class="form-control" required />
             </div>
-            <div class="form-group mb-3">
-                <label class="control-label">Password</label>
-                <input type="text" name="password" value="@Model.IdNavigation.Password" class="form-control" required />
-            </div>
-            <div class="form-group mb-3">
-                <label class="control-label">Specializations</label>
-                <div class="border p-2 rounded" style="max-height: 150px; overflow-y: auto;">
-                    @foreach (var spec in ViewBag.Specializations as MultiSelectList)
+
+            <div class="form-group mb-4">
+                <label class="control-label fw-bold">Specializations</label>
+                <select class="form-control select2" name="selectedSpecializations" multiple="multiple" style="width: 100%;">
+                    @if (ViewBag.AllSpecializations != null)
                     {
-                        <div class="form-check">
-                            <input class="form-check-input" type="checkbox" name="selectedSpecializations" value="@spec.Value" id="spec_@spec.Value" @(spec.Selected ? "checked" : "") />
-                            <label class="form-check-label" for="spec_@spec.Value">
-                                @spec.Text
-                            </label>
-                        </div>
+                        foreach (var spec in ViewBag.AllSpecializations)
+                        {
+                            bool isSelected = Model.Specializations.Any(s => s.Id == spec.Id);
+                            if (isSelected)
+                            {
+                                <option value="@spec.Id" selected="selected">@spec.Name</option>
+                            }
+                            else
+                            {
+                                <option value="@spec.Id">@spec.Name</option>
+                            }
+                        }
                     }
-                </div>
+                </select>
+                <small class="text-muted">Type to search and add more specializations.</small>
             </div>
+
             <div class="form-group">
                 <button type="submit" class="btn btn-primary">Save Changes</button>
+                <a asp-action="Index" class="btn btn-secondary">Cancel</a>
             </div>
         </form>
     </div>
 </div>
-<div>
-    <a asp-action="Index">Back to List</a>
-</div>
+
+@section Scripts {
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <script>
+        $(document).ready(function() {
+            $('.select2').select2({
+                placeholder: "Select specializations...",
+                allowClear: true
+            });
+        });
+    </script>
+}

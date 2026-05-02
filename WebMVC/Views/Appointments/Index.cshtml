@@ -2,9 +2,41 @@
 
 <h2>Appointments List</h2>
 
-<p>
+@if (TempData["SuccessMessage"] != null)
+{
+    <div class="alert alert-success">@TempData["SuccessMessage"]</div>
+}
+
+@if (TempData["ErrorMessage"] != null)
+{
+    <div class="alert alert-danger">@TempData["ErrorMessage"]</div>
+}
+
+@if (TempData["WarningMessage"] != null)
+{
+    <div class="alert alert-warning">
+        <h5 class="alert-heading">@TempData["WarningMessage"]</h5>
+        @if (TempData["ImportErrors"] != null)
+        {
+            var errors = TempData["ImportErrors"].ToString().Split("||");
+            <ul class="mb-0">
+                @foreach (var err in errors)
+                {
+                    <li>@err</li>
+                }
+            </ul>
+        }
+    </div>
+}
+
+<div class="mb-4 mt-3">
     <a asp-action="Create" class="btn btn-primary">Create New Appointment</a>
-</p>
+    @if (User.IsInRole("admin"))
+    {
+        <a asp-action="Import" class="btn btn-info text-white">Import from Excel</a>
+    }
+    <a asp-action="Export" class="btn btn-success">Export to Excel</a>
+</div>
 
 <table class="table">
     <thead>
@@ -34,3 +66,4 @@
         }
     </tbody>
 </table>
+```</List<string>

@@ -19,12 +19,14 @@
                 <td>@group.Key.Datetime.ToString("g") - @group.Key.Patient.IdNavigation.Name</td>
 
                 <td>
-                    <ul class="list-unstyled mb-0">
-                        @foreach (var item in group)
-                        {
-                            <li>@item.Medication.Name</li>
-                        }
-                    </ul>
+                    @foreach (var item in group)
+                    {
+                        <div class="mb-1">
+                            <span class="small">@item.Medication.Name:</span>
+                            <a asp-action="Edit" asp-route-id="@item.Id" class="btn btn-sm btn-primary">Edit</a>
+                            <a asp-action="Delete" asp-route-id="@item.Id" class="btn btn-sm btn-danger">Delete</a>
+                        </div>
+                    }
                 </td>
 
                 <td>

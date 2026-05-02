@@ -1,0 +1,109 @@
+﻿@model WebMVC.Infrastructure.models.User
+
+@{
+    ViewData["Title"] = "Manage Profile";
+}
+
+<div class="container py-5">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h1>My Profile</h1>
+        <span class="badge bg-secondary px-3 py-2">Role: @Model.Usertype</span>
+    </div>
+
+    @if (TempData["SuccessMessage"] != null)
+    {
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            @TempData["SuccessMessage"]
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    }
+    @if (TempData["ErrorMessage"] != null)
+    {
+        <div class="alert alert-danger alert-dismissible fade show" role="alert">
+            @TempData["ErrorMessage"]
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    }
+
+    <div class="row g-4">
+        <div class="col-md-7">
+            <div class="card shadow-sm border-0">
+                <div class="card-header bg-white py-3">
+                    <h5 class="mb-0 text-primary">Personal Details</h5>
+                </div>
+                <div class="card-body">
+                    <form asp-action="UpdateProfile" method="post">
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Email Address</label>
+                            <input class="form-control bg-light" value="@Model.Email" readonly />
+                            <div class="form-text">Contact support to change your email.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label asp-for="Name" class="form-label fw-bold">Full Name</label>
+                            <input name="name" class="form-control" value="@Model.Name" required />
+                        </div>
+
+                        <div class="mb-3">
+                            <label asp-for="PhoneNumber" class="form-label fw-bold">Phone Number</label>
+                            <input name="phoneNumber" class="form-control" value="@Model.PhoneNumber" />
+                        </div>
+
+                        <button type="submit" class="btn btn-primary px-4">Update Profile</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-5">
+            @if (User.IsInRole("patient") && Model.Patient != null)
+            {
+                <div class="card shadow-sm border-0 mb-4 bg-light">
+                    <div class="card-body text-center py-4">
+                        <div class="text-uppercase small fw-bold text-muted mb-2">Available Balance</div>
+                        <h2 class="display-5 fw-bold text-success mb-3">$@Model.Patient.Balance</h2>
+
+                        <form asp-action="TopUpBalance" method="post">
+                            <div class="input-group">
+                                <span class="input-group-text bg-white">$</span>
+                                <input type="number" name="amount" class="form-control" placeholder="0.00" min="1" step="0.01" required>
+                                <button class="btn btn-success" type="submit">Add Funds</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            }
+
+            <div class="card shadow-sm border-danger border-opacity-25">
+                <div class="card-body py-4">
+                    <h5 class="text-danger mb-3">Danger Zone</h5>
+                    <p class="text-muted small">Once you delete your account, there is no going back. Please be certain.</p>
+                    <button type="button" class="btn btn-outline-danger w-100" data-bs-toggle="modal" data-bs-target="#deleteAccountModal">
+                        Delete My Account
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="deleteAccountModal" tabindex="-1" aria-labelledby="deleteModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header border-0">
+                <h5 class="modal-title fw-bold" id="deleteModalLabel">Are you absolutely sure?</h5>
+                <button type="button" class="btn-close" data-bs-close="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body text-muted">
+                This action will permanently delete your profile and all associated local data.
+                If you have existing medical appointments, you must cancel them first or contact the clinic.
+            </div>
+            <div class="modal-footer border-0">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <form asp-action="DeleteAccount" method="post">
+                    <button type="submit" class="btn btn-danger px-4">Yes, Delete Everything</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>

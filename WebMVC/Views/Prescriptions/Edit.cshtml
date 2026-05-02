@@ -10,8 +10,8 @@
                 <select asp-for="Appointmentid" class="form-control" asp-items="ViewBag.Appointmentid" required></select>
             </div>
             <div class="form-group mb-3">
-                <label class="control-label">Medication</label>
-                <select asp-for="Medicationid" class="form-control" asp-items="ViewBag.Medicationid" required></select>
+                <label class="control-label">Medication Name</label>
+                <input type="text" name="MedicationName" value="@ViewBag.MedicationName" class="form-control" required />
             </div>
             <div class="form-group mb-3">
                 <label class="control-label">Dosage Instructions</label>
